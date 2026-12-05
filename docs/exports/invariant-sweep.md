@@ -132,11 +132,31 @@ data that comes back and pushes a list down, a banner inserted once a request
 answers, a web font swapping in at a different size. All of that counts,
 however early it lands.
 
-The user caused a shift when the browser marks it `hadRecentInput`: a click, a
-key or a tap in the 500ms before. Playwright's `fill`, `selectOption` and
-`setInputFiles` send nothing the browser counts as input, so a shift is theirs
-when it starts between the action's own input and 500ms after the action
-returns. Its own input is the last `input` or `change` event before it returns:
+The user caused a shift when it starts inside an **answering window**, which
+the user's input opens and the answers to what it asked for keep open:
+
+- A window opens at a click, a key or a tap: a trusted `pointerdown`,
+  `mousedown` or `keydown`, the excluding inputs of the Layout Instability
+  spec's section 2.4 that a page sees. A shift the browser marks
+  `hadRecentInput` passes too, which covers typing into an embed.
+- It stays open 500ms after its input, the window the spec sets
+  `hadRecentInput` by.
+- A request begun while it is open, a `fetch` or an `XMLHttpRequest`, keeps it
+  open until 500ms after the request settles. A request begun in that stretch
+  counts the same, so a write and then the read it invalidates stay inside it.
+- A request settles when the page has its answer. An `XMLHttpRequest` settles
+  at `loadend`. A `fetch` settles when the page has read its body through the
+  Response's own `json`, `text`, `arrayBuffer`, `blob`, `formData` or `bytes`,
+  or at its headers when the page reads the body as a stream or never reads
+  it. Either settles when it fails.
+- A window closes 5s after its input at the latest, whatever is still pending,
+  so a page that polls does not keep the sweep blind. A marked action's window,
+  below, never closes before 500ms after the action returns.
+
+Playwright's `fill`, `selectOption` and `setInputFiles` send nothing the
+browser counts as input, so each opens a window of its own: from the action's
+own input to 500ms after the action returns, kept open by the requests begun
+from that input on, as above. Its own input is the last `input` or `change` event before it returns:
 the last trusted one for `fill`, whose event comes from the browser's own input
 path, and the last of any kind for `selectOption` and `setInputFiles`, whose
 events are dispatched from script. An event that lands after the action's own
@@ -149,9 +169,15 @@ that replace a document on its page prototype, for every page in the process;
 a page no sweeping context watches goes straight through. Four things count as
 the page moving on its own:
 
-- **Content a click asked for that arrives more than 500ms later.** A panel
-  behind a slow request fails, which is what a person on a slow connection sees
-  too. Show the panel's frame at the click, and fill it when the data arrives.
+- **Content a click asked for that arrives past its window.** A panel shown
+  on a timer more than 500ms after the click fails, and so does one behind a
+  request begun before the click, or more than 500ms after the last answer it
+  waited on, or still unanswered 5s after the click. Show the panel's frame at
+  the click, and fill it when the data arrives.
+- **A shift while a body streams.** A `fetch` whose body the page reads as a
+  stream settles at its headers, so what the stream brings later moves the
+  page on its own, and so does anything an `EventSource` or a `WebSocket`
+  brings.
 - **A shift `hover`, `focus()` or `dispatchEvent` causes,** or an `input` event
   the page dispatches itself. None of them is input to the browser.
 - **A shift a frame's own `fill`, `selectOption` or `setInputFiles` causes,**
@@ -170,7 +196,7 @@ The violation names the page, the shift's score, and what moved and how far as
 the browser's `sources` give it, up to three of them:
 
 ```text
-layout-shift at https://app.example/pricing — score 0.0045, with no input in the 500ms before: main#content moved 60px down; reserve the space for whatever arrives late, or move it with a transform
+layout-shift at https://app.example/pricing — score 0.0045, with no input, or answer to a request an input began, in the 500ms before: main#content moved 60px down; reserve the space for whatever arrives late, or move it with a transform
 ```
 
 The page writes everything up to the advice, and the sweep adds the advice
@@ -197,6 +223,23 @@ this sweep's own fixtures, a shift during load, a shift after it, a shift the
 user caused, a shift under `fill`, a shift 900ms after `fill`, an allowlisted
 shift and a page that never shifts each give the same verdict on 20 runs, on a
 quiet renderer and on a renderer Chromium slows sixfold.
+
+### What still depends on the box's speed
+
+The answering window makes a slow answer the person's, so a loaded server no
+longer fails a walk on a move the person caused. Two waits are still timed, and
+a box slow enough at either fails the walk:
+
+- **The render after the answer.** The page has 500ms from reading the answer
+  to moving its content. The sweep does not follow it further, because a render
+  that ends late cannot be told from the page moving on its own later. The sign
+  to reopen it is a walk failing on a move that lands more than 500ms after the
+  answer it rendered was read.
+- **Code loaded by `import()`.** A route whose code arrives as a chunk is not a
+  request the window follows, so a click that waits on a slow chunk has 500ms.
+  The sweep does not follow it, because a module load has no settling the page
+  can see short of wrapping the loader. The sign to reopen it is a walk failing
+  on a move after a slow chunk load.
 
 ## What a page is allowed to say about itself
 
@@ -346,9 +389,18 @@ already declares it as a fixture that is not an option.
   top frame only: an embed scrolling sideways or rearranging itself inside its
   own box is the embed's business, and its `documentElement` is not the page.
   An embed that grows and pushes the page is the page's, and is seen.
-- **A shift the page makes on its own just after `fill`, `selectOption` or
-  `setInputFiles`.** From the action's own input to 500ms after it returns,
-  every shift counts as the action's.
+- **A shift the page makes on its own inside an answering window.** From an
+  input to the window's close, every shift counts as the person's, whatever
+  moved it.
+- **A request the page's own wrappers do not reach.** The window follows the
+  page's `fetch`, `XMLHttpRequest.prototype.send` and the Response's reading
+  methods as the sweep's script finds them. A request an iframe, a worker, a
+  service worker, `navigator.sendBeacon`, a form or an element makes is not
+  seen, and neither is the body of a `fetch` read through a `clone()` of its
+  Response, which settles at the headers.
+- **Input inside an embed, past its 500ms.** Typing into a cross-origin frame
+  is input to the page through `hadRecentInput`, but the page sees no event of
+  it, so the requests it sets off hold no window open.
 - **A document whose scripting is disabled,** one served with a `sandbox`
   policy that does not allow scripts. The sweep's script sees that as the
   document starts and does nothing in it.
