@@ -105,7 +105,7 @@ let go.
 A report leaves the page as the page makes it: overflow on the frame after the
 check that found it, and a shift as the browser hands it to the observer,
 except that a shift observed while a `fill`, `selectOption` or `setInputFiles`
-is running leaves when that action returns. The drain hands over whatever is
+is running leaves once none of them is running. The drain hands over whatever is
 still held, before a wrapped call replaces the document and at the end of the
 test. A document replaced by a navigation it performs for itself, a redirect or
 a link the spec clicked, is never drained. Its `pagehide` handler hands over
@@ -166,7 +166,7 @@ at the same time. A shift the action caused before that event then fails, so
 run two actions one after the other. Importing the sweep wraps those three on
 Playwright's page, locator and element-handle prototypes, and the five calls
 that replace a document on its page prototype, for every page in the process;
-a page no sweeping context watches goes straight through. Four things count as
+a page no sweeping context watches goes straight through. Five things count as
 the page moving on its own:
 
 - **Content a click asked for that arrives past its window.** A panel shown
@@ -397,7 +397,9 @@ already declares it as a fixture that is not an option.
   methods as the sweep's script finds them. A request an iframe, a worker, a
   service worker, `navigator.sendBeacon`, a form or an element makes is not
   seen, and neither is the body of a `fetch` read through a `clone()` of its
-  Response, which settles at the headers.
+  Response, which settles at the headers. A page whose own `loadend` listener,
+  added before `send`, stops the later listeners holds its windows open to
+  their cap.
 - **Input inside an embed, past its 500ms.** Typing into a cross-origin frame
   is input to the page through `hadRecentInput`, but the page sees no event of
   it, so the requests it sets off hold no window open.

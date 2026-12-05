@@ -386,6 +386,16 @@ const CASES = [
   // A sweep that held the window for any request pending, whenever begun, passes these.
   spec("a request begun before the click buys nothing", clicked("/asked-before")),
   spec("a request begun after the click's window closed buys nothing", clicked("/asked-after")),
+  // Each would throw out of the sweep's own listener into the page, as a
+  // sweep that begins a request at `loadstart` does.
+  spec("a synchronous XMLHttpRequest's answer moving the page passes", clicked("/sync-xhr")),
+  spec("an XMLHttpRequest whose loadstart the page stops passes", clicked("/stopped-xhr")),
+  // A wrapper that threw an error of its own, or swallowed a rejection, in
+  // place of the browser's fails this.
+  spec(
+    "a page misusing a request gets the browser's own errors",
+    `  await page.goto("/misused");\n  await expect(page.locator("body[${SHOWN_MARK}]")).toBeAttached();\n  await page.click("#go");\n  await expect(page.locator("body[data-unhandled=TypeError]")).toBeAttached();`,
+  ),
   // A sweep with no cap passes this, and stays blind on a page that polls.
   spec("an answer held past the cap buys nothing", clicked("/held")),
   // A sweep that held the window until a body ended passes this.
@@ -620,6 +630,9 @@ describe("what the sweep lets through", () => {
     "a shift an XMLHttpRequest's slower answer causes passes",
     "a shift a body read slowly causes passes",
     "a shift at the end of a chain of answers passes",
+    "a synchronous XMLHttpRequest's answer moving the page passes",
+    "an XMLHttpRequest whose loadstart the page stops passes",
+    "a page misusing a request gets the browser's own errors",
     "an allowlisted page's embed may shift it",
     "an entry no test reaches costs nothing",
     "a page without JavaScript is left alone",

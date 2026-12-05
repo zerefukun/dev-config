@@ -1,9 +1,16 @@
-import { test as test$1 } from "./invariant-sweep.js";
+import { t as test$1 } from "./invariant-sweep-BYKMVzVv.js";
 import { link, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join, relative } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { setTimeout } from "node:timers/promises";
 // count-ceilings.ts
+/**
+* The count budget's ceiling rule: the ceilings file's shape, its seal, and the
+* one function both the check and the `COUNT_BUDGET=write` run decide by. The
+* build bundles it into `dist/count-budget.js`; it is a module of its own so
+* `tests/count-ceilings.test.ts` can search it with properties rather than
+* browser runs.
+*/
 const COUNTS = [
 	"reactCommits",
 	"mutationRecords",

@@ -68,6 +68,8 @@ import {
   type TestType,
 } from "@playwright/test";
 
+import { answering } from "./invariant-sweep-answering.ts";
+
 /** The name the page-side script calls, and the name the fixture exposes. One constant, two ends. */
 const REPORTER = "__invariantSweep";
 
@@ -254,16 +256,14 @@ const DRAIN = `window.${DRAINER}()`;
  * an action's own input, a page's own dispatch while the action waits for its
  * element or another action's input, is not this action's.
  *
- * A window is open `RECENT` past its opening, and past each answer to a
- * request begun while it was open, and for as long as such a request is
- * pending, up to `CAP` after its input. A request is a `fetch` or an
- * `XMLHttpRequest`; a fetch is answered when its headers arrive, and again
- * when a `READING` method of its Response settles, which is begun as a request
- * of the windows that owned the fetch. An action's window is only known once
- * it returns, so a request begun while it runs is noted on it, and counts if
- * it began at or after the action's own input. An entry observed while any
- * action runs is held until they all return; any other is judged as it is
- * observed, against windows that can only have grown since it started.
+ * `answering` keeps the windows, and is told of each input, action and
+ * request. A request is a `fetch` or an `XMLHttpRequest`. A fetch is answered
+ * when its headers arrive, and again when a `READING` method of its Response
+ * settles, which is told as a read of that fetch. Each wrapper hands every
+ * value, error and rejection through as the browser's own call gave it. An
+ * entry observed while any action runs is held until they all return, because
+ * the action's window is not known before then; any other is judged as it is
+ * observed.
  *
  * The reporter is read once, here, so a page that later replaces the global
  * does not replace where its reports go.
@@ -346,35 +346,14 @@ const WATCH = `(() => {
     if (dx !== 0) legs.push(Math.abs(dx) + "px " + (dx > 0 ? "right" : "left"));
     return legs.length ? legs.join(" and ") : "by less than a pixel";
   };
-  const windows = [];
+  const windows = (${answering.toString()})(${RECENT}, ${CAP});
   const held = [];
   const running = new Map();
-  const open = (win, at) => at >= win.from && at <= win.cap
-    && (win.pending > 0 || at <= win.end);
-  const opening = (from, end) => {
-    const win = { from, end, cap: Math.max(from + ${CAP}, end), pending: 0 };
-    windows.push(win);
-    return win;
-  };
-  const begin = (origin, owners) => {
-    const request = { origin, owners, settled: undefined };
-    for (const win of owners) win.pending += 1;
-    for (const action of running.values()) action.requests.push(request);
-    return request;
-  };
-  const beginNow = () => {
-    const now = performance.now();
-    return begin(now, new Set(windows.filter((win) => open(win, now))));
-  };
-  const settle = (request) => {
-    request.settled = performance.now();
-    for (const win of request.owners) {
-      win.pending -= 1;
-      win.end = Math.max(win.end, request.settled + ${RECENT});
-    }
-  };
+  const listen = EventTarget.prototype.addEventListener;
+  const unlisten = EventTarget.prototype.removeEventListener;
+  const then = Promise.prototype.then;
   const judge = (entry) => {
-    if (windows.some((win) => open(win, entry.startTime))) return;
+    if (windows.person(entry.startTime)) return;
     const sources = entry.sources.slice(0, ${OFFENDERS});
     const score = "score " + entry.value.toFixed(4);
     const moved = sources.length
@@ -384,36 +363,36 @@ const WATCH = `(() => {
       score + ", with no input, or answer to a request an input began, in the ${RECENT}ms before: " + moved);
   };
   window.${ACTOR} = (edge, id) => {
-    if (edge === "start") return void running.set(id, { trusted: undefined, any: undefined, requests: [] });
+    if (edge === "start") {
+      return void running.set(id, { trusted: undefined, any: undefined, acting: windows.acting() });
+    }
     const now = performance.now();
     // Undefined for an action that replaced the document: it ends in one it never started in.
     const action = running.get(id);
     running.delete(id);
-    const win = opening((action && (action.trusted ?? action.any)) ?? now, now + ${RECENT});
-    for (const request of action ? action.requests : []) {
-      if (request.origin < win.from) continue;
-      if (request.settled !== undefined) {
-        win.end = Math.max(win.end, request.settled + ${RECENT});
-        continue;
-      }
-      request.owners.add(win);
-      win.pending += 1;
-    }
+    if (action) windows.acted(action.acting, action.trusted ?? action.any ?? now, now);
+    else windows.input(now);
     if (running.size === 0) held.splice(0).forEach(judge);
   };
   for (const type of ${JSON.stringify(EXCLUDING)}) {
     window.addEventListener(type, (event) => {
-      if (event.isTrusted) opening(event.timeStamp, event.timeStamp + ${RECENT});
+      if (event.isTrusted) windows.input(event.timeStamp);
     }, true);
   }
   const answered = new WeakMap();
   const fetching = window.fetch;
   window.fetch = function (...args) {
-    const request = beginNow();
-    return fetching.apply(this, args).then(
-      (response) => { answered.set(response, request); settle(request); return response; },
-      (error) => { settle(request); throw error; },
-    );
+    const request = windows.requested(performance.now());
+    let answer;
+    try {
+      answer = fetching.apply(this, args);
+    } catch (error) {
+      windows.answered(request, performance.now());
+      throw error;
+    }
+    return then.call(answer,
+      (response) => { answered.set(response, request); windows.answered(request, performance.now()); return response; },
+      (error) => { windows.answered(request, performance.now()); throw error; });
   };
   for (const name of ${JSON.stringify(READING)}) {
     // \`bytes\` is missing from Chromium before 132, and defining it there
@@ -424,24 +403,29 @@ const WATCH = `(() => {
       const read = reading.apply(this, args);
       const fetched = answered.get(this);
       if (fetched === undefined) return read;
-      const now = performance.now();
-      const request = begin(fetched.origin, new Set([...fetched.owners].filter((win) => open(win, now))));
-      return read.then(
-        (value) => { settle(request); return value; },
-        (error) => { settle(request); throw error; },
-      );
+      const request = windows.requested(performance.now(), fetched);
+      return then.call(read,
+        (value) => { windows.answered(request, performance.now()); return value; },
+        (error) => { windows.answered(request, performance.now()); throw error; });
     };
   }
+  // Begun at the call and settled at \`loadend\`, which a synchronous request
+  // fires without a \`loadstart\`.
   const sending = XMLHttpRequest.prototype.send;
-  const listened = new WeakSet();
   XMLHttpRequest.prototype.send = function (...args) {
-    if (!listened.has(this)) {
-      listened.add(this);
-      let request;
-      this.addEventListener("loadstart", () => { request = beginNow(); });
-      this.addEventListener("loadend", () => settle(request));
+    let request;
+    const settled = () => windows.answered(request, performance.now());
+    // Throws the browser's own TypeError for a receiver that is no event
+    // target, exactly as its send does, before a request is begun.
+    listen.call(this, "loadend", settled, { once: true });
+    request = windows.requested(performance.now());
+    try {
+      return sending.apply(this, args);
+    } catch (error) {
+      unlisten.call(this, "loadend", settled, { once: true });
+      windows.answered(request, performance.now());
+      throw error;
     }
-    return sending.apply(this, args);
   };
   for (const type of ["input", "change"]) {
     window.addEventListener(type, (event) => {
