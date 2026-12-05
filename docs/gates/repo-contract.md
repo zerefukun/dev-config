@@ -22,7 +22,7 @@ fail — it stops existing. `repo-contract` reads them and says so.
 | `.oxlintrc.json` extends `design-system.base.json`, when any manifest depends on `tailwindcss`                                                                           | without it a page using a raw colour, an arbitrary value or a restyled shared component passes lint                                                          |
 | `lefthook.yml` scans staged files with gitleaks pre-commit, runs nothing pre-push, and nothing merges into it                                                            | a committed key is burned, the chain runs once on the state that lands, at landing or in CI, and the gate reads only that file                               |
 | `.env` untracked and ignored, `.env.example` tracked, neither `.env.example` nor `.env.enc` caught by a pattern                                                          | a blanket `.env.*` rule silently deletes the two files that have to ship                                                                                     |
-| `CONTEXT.md` (or `CONTEXT-MAP.md`), `CLAUDE.md`                                                                                                                          | the docs spine                                                                                                                                               |
+| `CONTEXT.md` (or `CONTEXT-MAP.md`), `CLAUDE.md`, which loads 24,000 bytes or fewer with its imports                                                                      | the docs spine, which an agent carries on every turn                                                                                                         |
 | `db:migrate` exists, when `database` is anything but `none`                                                                                                              | whichever gate replays this repo's migrations replays them through it                                                                                        |
 | a job `uses:` this repo's `check.yml` at a 40-hex SHA                                                                                                                    | a tag is a name someone else can repoint                                                                                                                     |
 | `ci.yml` has a top-level `concurrency` block with `cancel-in-progress: true` and a `group` naming `github.ref` and `github.event_name` inside `${{ }}`, `ci-call` or not | a repo's runs queue on its one runner, and the event keeps a push and a nightly from cancelling each other                                                   |
@@ -302,6 +302,46 @@ Nor a range that is absurd rather than open. The probe is two versions, not a
 proof, so something admitting everything under a ceiling nobody will reach —
 `>=0.0.0 <999998` — passes it. Writing a semver solver of this repo's own is the
 only thing that would close that, and no manifest has ever contained one.
+
+## What an agent loads for CLAUDE.md
+
+An agent carries the root `CLAUDE.md` on every turn, with every file it imports,
+so the contract refuses one that loads more than 24,000 bytes. Exactly 24,000
+passes. The refusal gives the count and the limit, and where imports carry
+weight, each file counted with its bytes:
+
+```
+::error file=CLAUDE.md::CLAUDE.md loads 24011 bytes into an agent's context on every turn, counted as CLAUDE.md 11, AGENTS.md 24000, over the limit of 24000 — keep there what an agent needs on every turn to work in this repo, and move the rest to the docs, README sections and head comments it points at, which an agent reads when its work reaches them
+```
+
+The bytes counted are the ones Claude Code loads, following its
+[memory documentation](https://code.claude.com/docs/en/memory#import-additional-files):
+
+- **Bytes, not characters.** A file of accented or other multi-byte text counts
+  each character at its UTF-8 width. A file's bytes are counted whole, its
+  HTML comments included, although Claude Code strips a block-level one before
+  loading the file.
+- **Imports are followed.** An `@path` outside a code span or code block imports
+  that file, its path relative to the file that holds it, and an imported file
+  is followed in turn, four hops deep at most. A `CLAUDE.md` that is only
+  `@AGENTS.md` is counted with `AGENTS.md`. Each file is counted once, so two
+  files importing each other count each once.
+- **A mention is not an import.** An `@path` in a code span, a code block or an
+  HTML comment is not followed, and neither is an `@` that follows a character
+  other than whitespace, such as an email address. Put a path in backticks to
+  mention it without importing it.
+- **An import that loads nothing is refused by name.** An `@path` inside the
+  repository that names no file makes the agent load nothing for it, so the
+  contract refuses it, whatever the total.
+- **The shared canon is not counted.** An import outside the repository, a home
+  path such as `@~/claude-shared/principles.md` or a path that leaves the root,
+  is the canon every repo shares and a file CI cannot read.
+
+`.claude/CLAUDE.md`, `.claude/rules/` and `CLAUDE.local.md` also load into an
+agent's context and are not counted. No repo in the fleet keeps instructions
+there. When one moves text there to pass this limit, those files join the count.
+
+`docs-spine` waives this check with the rest of the docs spine.
 
 # Going live
 
@@ -733,7 +773,7 @@ with:
 | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `config-lineage`   | _where_ the configs inherit from — not whether they exist                                                                                                                                 |
 | `ci-call`          | the SHA-pinned call into `check.yml`, and with it the `upgrade-gate: true` a live repo passes to that call, since there is no call to pass it to — not the workflow's `concurrency` block, so a `ci.yml` that is missing or will not parse is still refused |
-| `docs-spine`       | the glossary and `CLAUDE.md`                                                                                                                                                              |
+| `docs-spine`       | the glossary and `CLAUDE.md`, its size included                                                                                                                                           |
 | `lifecycle-retire` | the comparison with the base ref's `lifecycle`, for a repo being deliberately wound down — not the field itself, and refused once it is waiving nothing                                   |
 | `secrets`          | the `.env` / `.env.example` shape, for a repo with no runtime environment                                                                                                                 |
 
