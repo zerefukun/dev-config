@@ -37,6 +37,8 @@ const JOBS = await (async () => {
 test("every job with steps runs on ubuntu-24.04", () => {
   expect(JOBS.map(({ job }) => job)).toEqual([
     ".github/workflows/check.yml: static",
+    ".github/workflows/check.yml: suite",
+    ".github/workflows/check.yml: test",
     ".github/workflows/check.yml: database",
     ".github/workflows/ci.yml: check",
     ".github/workflows/nightly-issue.yml: file",

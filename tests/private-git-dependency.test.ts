@@ -26,6 +26,7 @@ import { join } from "node:path";
 
 import { type ConfigObject, isList, record } from "../.github/actions/_lib/gate.ts";
 import { knownHosts } from "../.github/actions/install/known-hosts.ts";
+import { standsIn } from "./stand-in.ts";
 
 const CHECK = new URL("../.github/workflows/check.yml", import.meta.url).pathname;
 
@@ -163,6 +164,8 @@ async function installed(secret: Secret, published: Meta = META): Promise<Instal
   await mkdir(bin);
   await writeFile(join(bin, "bun"), BUN_SHIM);
   await chmod(join(bin, "bun"), 0o755);
+  const searched = `${bin}:${process.env["PATH"] ?? ""}`;
+  standsIn("bun", bin, searched);
 
   const server = Bun.serve({
     port: 0,
@@ -186,7 +189,7 @@ async function installed(secret: Secret, published: Meta = META): Promise<Instal
   const { status, output } = await ran(
     ["bash", "-c", SCRIPT],
     {
-      PATH: `${bin}:${process.env["PATH"] ?? ""}`,
+      PATH: searched,
       REAL_BUN: process.execPath,
       RECORD: recordDirectory,
       RUNNER_TEMP: runnerTemp,

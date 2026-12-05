@@ -108,10 +108,9 @@ describe("repo contract", () => {
   });
 
   // The key bun reads is `exact`; `saveExact` is a name it ignores. Probed as a
-  // matched pair on both ends of the range this fleet runs, HOME neutralised so
-  // no user bunfig decides it: `bun add lodash` writes `4.18.1` under
-  // `exact = true` on 1.3.11 and 1.4.0, and `^4.18.1` under `saveExact = true`
-  // on both — which is what declaring neither does. So the wrong implementation
+  // matched pair on 1.3.11, 1.4.0 and 1.4.4, HOME neutralised so no user bunfig
+  // decides it: `bun add lodash` writes `4.18.1` under `exact = true` on each,
+  // and `^4.18.1` under `saveExact = true` on each — which is what declaring neither does. So the wrong implementation
   // is the one this replaces: it passed the second tree, whose next `bun add`
   // writes a range straight past the release-age window above it.
   test.each([
@@ -137,6 +136,7 @@ describe("repo contract", () => {
     ["a table of zeroes", "{ lines = 0, functions = 0 }"],
     ["an empty table", "{  }"],
     ["a floor bun does not read", "{ line = 0.9 }"],
+    ["a floor bun reads beside one it does not", "{ lines = 0.9, line = 0.9 }"],
   ])("a coverage floor that is %s is refused", async (_what, threshold) => {
     expect(await contract(withBunfig({ test: `coverageThreshold = ${threshold}\n` }))).toEqual([
       containing("coverageThreshold must be a floor a run can fail"),
@@ -146,6 +146,9 @@ describe("repo contract", () => {
   test.each([
     ["a number above 0", "0.75"],
     ["a table of floors above 0", "{ lines = 0.75, statements = 0.9 }"],
+    // bun floors lines and functions at 0.9 under it, graded by
+    // tests/coverage-threshold.test.ts.
+    ["statements alone", "{ statements = 0.5 }"],
   ])("a coverage floor that is %s passes", async (_what, threshold) => {
     expect(await contract(withBunfig({ test: `coverageThreshold = ${threshold}\n` }))).toEqual([]);
   });

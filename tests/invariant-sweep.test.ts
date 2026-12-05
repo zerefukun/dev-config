@@ -24,6 +24,7 @@ import {
   LONG_AFTER,
   type Outcome,
   serving,
+  SHOWN_MARK,
   sweeping,
   type Use,
   WRITTEN,
@@ -131,6 +132,11 @@ const NAMED = [
     `  await page.goto("/clean");\n  await page.setInputFiles("#nowhere", [], { timeout: 200 });`,
   ],
 ] as const;
+
+/** A spec that clicks `#go` on a page once it is shown, and waits for the content to move. */
+function clicked(path: string): string {
+  return `  await page.goto(${JSON.stringify(path)});\n  await expect(page.locator("body[${SHOWN_MARK}]")).toBeAttached();\n  await page.click("#go");\n  await expect(page.locator("#banner")).toBeAttached();`;
+}
 
 /** A case whose shift lands past the half-second a marked action excuses. */
 const SLOW_FILL = `a shift ${LONG_AFTER}ms after fill fails`;
@@ -368,6 +374,38 @@ const CASES = [
     "a shift that arrives long after the click fails",
     `  await page.goto("/slow-panel");\n  await page.click("#open");\n  await expect(page.locator("#banner")).toBeAttached();`,
   ),
+  // The answer to the click arrives after its half-second, and moving the
+  // page on it is the person's move. A sweep that counted 500ms flat fails this.
+  spec("a shift an answer slower than 500ms causes passes", clicked("/answered-late")),
+  spec("a shift an XMLHttpRequest's slower answer causes passes", clicked("/answered-late-xhr")),
+  // A sweep that settled a fetch at its headers fails this.
+  spec("a shift a body read slowly causes passes", clicked("/slow-body")),
+  // A sweep that held the window for the requests begun in the click's own
+  // 500ms, and not for the ones their answers begin, fails this.
+  spec("a shift at the end of a chain of answers passes", clicked("/chained")),
+  // A sweep that held the window for any request pending, whenever begun, passes these.
+  spec("a request begun before the click buys nothing", clicked("/asked-before")),
+  spec("a request begun after the click's window closed buys nothing", clicked("/asked-after")),
+  // Each would throw out of the sweep's own listener into the page, as a
+  // sweep that begins a request at `loadstart` does.
+  spec("a synchronous XMLHttpRequest's answer moving the page passes", clicked("/sync-xhr")),
+  spec("an XMLHttpRequest whose loadstart the page stops passes", clicked("/stopped-xhr")),
+  // A wrapper that threw an error of its own, or swallowed a rejection, in
+  // place of the browser's fails this.
+  spec(
+    "a page misusing a request gets the browser's own errors",
+    `  await page.goto("/misused");\n  await expect(page.locator("body[${SHOWN_MARK}]")).toBeAttached();\n  await page.click("#go");\n  await expect(page.locator("body[data-unhandled=TypeError]")).toBeAttached();`,
+  ),
+  // A sweep with no cap passes this, and stays blind on a page that polls.
+  spec("an answer held past the cap buys nothing", clicked("/held")),
+  // A sweep that held the window until a body ended passes this.
+  spec("a body that streams does not hold the window", clicked("/endless")),
+  // `fill` returns a second after its own input, and the shift lands as it
+  // returns. A sweep that counted from the input alone fails this.
+  spec(
+    "a shift as fill returns long after its own input passes",
+    `  await page.goto("/busy-fill");\n  await expect(page.locator("body[${SHOWN_MARK}]")).toBeAttached();\n  await page.fill("#field", "x");\n  await expect(page.locator("#banner")).toBeAttached();`,
+  ),
   // Three moved elements whose names fill the page's sentence. A sweep that
   // wrote its advice into that sentence loses it to the cut.
   spec(
@@ -587,6 +625,14 @@ describe("what the sweep lets through", () => {
     "a shift under a locator's selectOption passes",
     "a shift under page.setInputFiles passes",
     "a shift under a locator's setInputFiles passes",
+    "a shift as fill returns long after its own input passes",
+    "a shift an answer slower than 500ms causes passes",
+    "a shift an XMLHttpRequest's slower answer causes passes",
+    "a shift a body read slowly causes passes",
+    "a shift at the end of a chain of answers passes",
+    "a synchronous XMLHttpRequest's answer moving the page passes",
+    "an XMLHttpRequest whose loadstart the page stops passes",
+    "a page misusing a request gets the browser's own errors",
     "an allowlisted page's embed may shift it",
     "an entry no test reaches costs nothing",
     "a page without JavaScript is left alone",
@@ -655,6 +701,14 @@ describe("what the sweep catches", () => {
     ["a page that dispatches input itself and then shifts fails", "layout-shift", "/self-input"],
     ["a page the test left by a link still reports its shift", "layout-shift", "/late-shift"],
     ["a shift that arrives long after the click fails", "layout-shift", "/slow-panel"],
+    ["a request begun before the click buys nothing", "layout-shift", "/asked-before"],
+    [
+      "a request begun after the click's window closed buys nothing",
+      "layout-shift",
+      "/asked-after",
+    ],
+    ["an answer held past the cap buys nothing", "layout-shift", "/held"],
+    ["a body that streams does not hold the window", "layout-shift", "/endless"],
     ["an embed that shifts its host fails the host", "layout-shift", "/shifting-embed"],
     ["an entry for a shifting embed covers no other page", "layout-shift", "/late-shift"],
     [
@@ -752,7 +806,9 @@ describe("what the sweep catches", () => {
   test("a shift diagnostic names what moved, how far, and what to do", () => {
     const { said } = outcome("a shift after the page loaded fails");
     expect(said).toContain("layout-shift at ");
-    expect(said).toContain("with no input in the 500ms before: main#content moved 60px down");
+    expect(said).toContain(
+      "with no input, or answer to a request an input began, in the 500ms before: main#content moved 60px down",
+    );
     expect(said).toMatch(/score 0\.\d{4}/);
     expect(said).toContain("reserve the space for whatever arrives late");
   });

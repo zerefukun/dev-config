@@ -88,6 +88,24 @@ export const LONG_AFTER = 900;
  */
 const LATE_FIELD = 1_200;
 
+/** How long the slow answers take, in ms: three times the 500ms a shift is the person's after their input. */
+const ANSWERED_AFTER = 1_500;
+
+/** How long each answer of a chain takes, in ms: each past 500ms, and the two together past 1.5s. */
+const CHAINED = 800;
+
+/** How long the held answer takes, in ms: past the sweep's 5s cap with 2s to spare. */
+const HELD = 7_000;
+
+/** How long after the click the pages whose request buys nothing move, in ms. */
+const UNANSWERED_SHIFT = 2_000;
+
+/** How long after the click the late page begins its request, in ms: twice the 500ms the click's window lasts with nothing pending. */
+const ASKED_AFTER = 1_000;
+
+/** How long the field's input handler holds the page, in ms, so `fill` returns that long after its own input. */
+const BUSY = 1_000;
+
 /** One block of the height a shift is measured in, so a diagnostic's distance is a number known here. */
 const BLOCK = 60;
 
@@ -116,6 +134,20 @@ const PAINTED = `new Promise((painted) => new PerformanceObserver((list, observe
  * its own starts the clock that moves it.
  */
 const SHOWN = `Promise.all([new Promise((loaded) => addEventListener("load", loaded)), ${PAINTED}])`;
+
+/** The attribute a page sets on its body once `SHOWN` has settled, which a spec waits for before it acts. */
+export const SHOWN_MARK = "data-shown";
+
+/**
+ * A page that moves its content when the answer to what a click of `#go` sets
+ * off arrives: `go` is the click handler's body, and the content is shown
+ * before the spec clicks.
+ */
+function answering(go: string): string {
+  return html(
+    `<button id="go">go</button>${CONTENT}<script>${SHOWN}.then(() => document.body.setAttribute("${SHOWN_MARK}", "")); document.getElementById("go").addEventListener("click", () => { ${go} })</script>`,
+  );
+}
 
 /**
  * The fixture pages whose answer is a fixed body, by path. Each page is one
@@ -334,6 +366,92 @@ function pagesFor(embed: string): Map<string, { readonly type: string; readonly 
           `<button id="open">open</button>${CONTENT}<script>const shown = ${SHOWN}; document.getElementById("open").addEventListener("click", () => shown.then(() => setTimeout(() => { ${PUSH} }, ${LONG_AFTER})))</script>`,
         ),
       },
+      // The click asks the server, and the answer, read whole, moves the content.
+      "/answered-late": {
+        type: "text/html",
+        body: answering(
+          `fetch("/answer?after=${ANSWERED_AFTER}").then((r) => r.json()).then(() => { ${PUSH} });`,
+        ),
+      },
+      "/answered-late-xhr": {
+        type: "text/html",
+        body: answering(
+          `const x = new XMLHttpRequest(); x.open("GET", "/answer?after=${ANSWERED_AFTER}"); x.addEventListener("load", () => { ${PUSH} }); x.send();`,
+        ),
+      },
+      // A write, then the read it invalidates, and the read's answer moves the content.
+      "/chained": {
+        type: "text/html",
+        body: answering(
+          `fetch("/answer?after=${CHAINED}").then((r) => r.json()).then(() => fetch("/answer?after=${CHAINED}")).then((r) => r.json()).then(() => { ${PUSH} });`,
+        ),
+      },
+      // The headers arrive at once and the body's last bytes later.
+      "/slow-body": {
+        type: "text/html",
+        body: answering(
+          `fetch("/body/slow?after=${ANSWERED_AFTER}").then((r) => r.json()).then(() => { ${PUSH} });`,
+        ),
+      },
+      "/held": {
+        type: "text/html",
+        body: answering(
+          `fetch("/answer?after=${HELD}").then((r) => r.json()).then(() => { ${PUSH} });`,
+        ),
+      },
+      // A synchronous request, for which the browser fires `loadend` and no `loadstart`.
+      "/sync-xhr": {
+        type: "text/html",
+        body: answering(
+          `const x = new XMLHttpRequest(); x.open("GET", "/answer?after=${ANSWERED_AFTER}", false); x.send(); ${PUSH}`,
+        ),
+      },
+      // The page's own listener, added before the request is sent, stops every
+      // later listener of its `loadstart`.
+      "/stopped-xhr": {
+        type: "text/html",
+        body: answering(
+          `const x = new XMLHttpRequest(); x.addEventListener("loadstart", (event) => event.stopImmediatePropagation()); x.open("GET", "/answer?after=${ANSWERED_AFTER}"); x.addEventListener("load", () => { ${PUSH} }); x.send();`,
+        ),
+      },
+      // Every misuse of a request the page can make, each checked against the
+      // error the browser gives it, with a console error for any that differs;
+      // and a rejection left unhandled, which has to reach the page unhandled.
+      "/misused": {
+        type: "text/html",
+        body: answering(
+          `const refused = (name, words, act) => { const same = (error) => { if (error.name !== name || !error.message.includes(words)) console.error(name + " with " + words + " became " + error.name + ": " + error.message); }; let answer; try { answer = act(); } catch (error) { return void same(error); } if (!(answer instanceof Promise)) return void console.error("nothing refused " + words); answer.then(() => console.error("nothing rejected " + words), same); }; const x = new XMLHttpRequest(); refused("InvalidStateError", "'send'", () => x.send()); x.open("GET", "/answer?after=0"); x.send(); refused("InvalidStateError", "'send'", () => x.send()); x.abort(); refused("TypeError", "Illegal invocation", () => XMLHttpRequest.prototype.send.call({})); refused("TypeError", "Illegal invocation", () => XMLHttpRequest.prototype.send.call(document)); refused("TypeError", "'fetch'", () => fetch.call({}, "/answer?after=0")); refused("TypeError", "'fetch'", () => fetch("http://[")); refused("TypeError", "'json'", () => Response.prototype.json.call({})); addEventListener("unhandledrejection", (event) => { event.preventDefault(); document.body.setAttribute("data-unhandled", event.reason.name); }); fetch("http://[");`,
+        ),
+      },
+      // A body that never ends, taken as a stream, and the content moving on a clock.
+      "/endless": {
+        type: "text/html",
+        body: answering(
+          `fetch("/body/endless").then((r) => r.body.getReader().read()); setTimeout(() => { ${PUSH} }, ${UNANSWERED_SHIFT});`,
+        ),
+      },
+      // The request is begun after the click's window has closed.
+      "/asked-after": {
+        type: "text/html",
+        body: answering(
+          `setTimeout(() => fetch("/answer?after=${ASKED_AFTER}").then((r) => r.json()).then(() => { ${PUSH} }), ${ASKED_AFTER});`,
+        ),
+      },
+      // The request is begun as the content is shown, before anybody clicks.
+      "/asked-before": {
+        type: "text/html",
+        body: html(
+          `<button id="go">go</button>${CONTENT}<script>${SHOWN}.then(() => { fetch("/answer?after=${UNANSWERED_SHIFT}").then((r) => r.json()).then(() => { ${PUSH} }); document.body.setAttribute("${SHOWN_MARK}", ""); })</script>`,
+        ),
+      },
+      // Filling the field holds the page, then moves its content, so `fill`
+      // returns long after its own input and the shift lands as it returns.
+      "/busy-fill": {
+        type: "text/html",
+        body: html(
+          `<input id="field" aria-label="field">${CONTENT}<script>${SHOWN}.then(() => document.body.setAttribute("${SHOWN_MARK}", "")); document.getElementById("field").addEventListener("input", () => { const until = performance.now() + ${BUSY}; while (performance.now() < until); ${PUSH} })</script>`,
+        ),
+      },
       // Three elements below a late banner, each with more class names than a
       // diagnostic carries and every one of them long.
       "/long-names-shift": {
@@ -461,6 +579,30 @@ export function serving(): Serving {
           `<svg xmlns="http://www.w3.org/2000/svg" width="${TOO_WIDE}" height="10"><rect width="100%" height="100%" fill="#333"/></svg>`,
           { headers: { "content-type": "image/svg+xml" } },
         );
+      }
+      if (path === "/answer") {
+        await Bun.sleep(Number(new URL(request.url).searchParams.get("after")));
+        return Response.json({});
+      }
+      if (path === "/body/slow") {
+        const after = Number(new URL(request.url).searchParams.get("after"));
+        const body = new ReadableStream<string>({
+          async start(controller) {
+            controller.enqueue(`{"answered":`);
+            await Bun.sleep(after);
+            controller.enqueue(`true}`);
+            controller.close();
+          },
+        });
+        return new Response(body, { headers: { "content-type": "application/json" } });
+      }
+      if (path === "/body/endless") {
+        const body = new ReadableStream<string>({
+          start(controller) {
+            controller.enqueue("the first and only part");
+          },
+        });
+        return new Response(body, { headers: { "content-type": "text/plain" } });
       }
       const page = pages.get(path);
       if (page === undefined) return new Response("no such fixture page", { status: 404 });

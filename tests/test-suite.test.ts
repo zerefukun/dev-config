@@ -1,9 +1,19 @@
 import { describe, expect, test } from "bun:test";
-import { chmod, mkdir, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
-import { record } from "../.github/actions/_lib/gate.ts";
 import { BUNS } from "./buns.ts";
+import {
+  ACTION,
+  CANNOT_SEAL,
+  floored,
+  PATH,
+  type Run,
+  SEAL,
+  standIn,
+  STEP,
+  stepped,
+} from "./test-suite-step.ts";
+import { forbidSudo } from "./stand-in.ts";
 import { materialise, SPAWNED_CASE_MS, type Tree } from "./tree.ts";
 
 /**
@@ -12,94 +22,6 @@ import { materialise, SPAWNED_CASE_MS, type Tree } from "./tree.ts";
  * grade is whether the namespace the shipped YAML names actually holds, which
  * is the whole of what this gate claims.
  */
-
-const ACTION = new URL("../.github/actions/test-suite/action.yml", import.meta.url).pathname;
-const SEAL = join(dirname(ACTION), "ci-seal.sh");
-
-const STEP = await (async (): Promise<string> => {
-  const document = Bun.YAML.parse(await Bun.file(ACTION).text());
-  const steps = record(record(document)["runs"])["steps"];
-  const scripts = (Array.isArray(steps) ? steps : [])
-    .map((step) => record(step)["run"])
-    .filter((run): run is string => typeof run === "string");
-  const [script, ...rest] = scripts;
-  if (script === undefined || rest.length > 0) {
-    throw new Error(`test-suite has ${scripts.length} run steps, not one`);
-  }
-  return script;
-})();
-
-interface Run {
-  readonly status: number;
-  readonly output: string;
-  /**
-   * Who owns the report the run wrote. The seal is taken through root and the
-   * suite has to come back out as the invoking user: otherwise every file the
-   * run touches — coverage, snapshots, this report — lands root-owned in a
-   * workspace the steps after it still have to write to, and the suite is
-   * green either way.
-   */
-  readonly reportUid: number | undefined;
-  /** The junit the run wrote, or nothing when it never got that far. */
-  readonly report: string | undefined;
-}
-
-/** What the run left at that path, or nothing when it never got that far. */
-async function ownerOf(path: string): Promise<number | undefined> {
-  try {
-    return (await stat(path)).uid;
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
-    throw error;
-  }
-}
-
-const PATH = process.env["PATH"] ?? "";
-
-/** How the step's refusal to seal begins. */
-const CANNOT_SEAL = "::error::the suite is run sealed in a network namespace";
-
-/**
- * The step against a suite of its own, with the runner's temp directory pointed
- * at the fixture — the junit report the step reads is per-run, and two cases
- * sharing one would grade each other's. The step calls `bun` by name, so which
- * one it gets is a fact about `path`.
- */
-async function stepped(
-  tree: Tree,
-  network: string,
-  path: string,
-  nightly: string,
-  around: (root: string) => Promise<Record<string, string>>,
-): Promise<Run> {
-  const root = await materialise(tree);
-  const proc = Bun.spawn(["bash", "-c", STEP], {
-    cwd: root,
-    env: {
-      ...process.env,
-      PATH: path,
-      GITHUB_ACTION_PATH: dirname(ACTION),
-      RUNNER_TEMP: root,
-      TEST_NETWORK: network,
-      NIGHTLY: nightly,
-      ...(await around(root)),
-    },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [out, err] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-  ]);
-  const status = await proc.exited;
-  const report = Bun.file(join(root, "junit.xml"));
-  return {
-    status,
-    output: out + err,
-    reportUid: await ownerOf(join(root, "junit.xml")),
-    report: (await report.exists()) ? await report.text() : undefined,
-  };
-}
 
 /**
  * The step on a machine that can seal a run, which every case but the one
@@ -295,6 +217,7 @@ describe("the sealed lane", () => {
   // it — inside a namespace nothing can see into, on a machine about to be
   // reclaimed.
   test("a cancelled step takes the suite down with it", async () => {
+    forbidSudo(PATH);
     const root = await materialise(SLOW);
     const marker = join(root, "junit.xml");
     const proc = Bun.spawn(["bash", "-c", STEP], {
@@ -305,6 +228,7 @@ describe("the sealed lane", () => {
         RUNNER_TEMP: root,
         TEST_NETWORK: "",
         NIGHTLY: "false",
+        SHARD: "",
       },
       stdout: "ignore",
       stderr: "ignore",
@@ -316,73 +240,6 @@ describe("the sealed lane", () => {
     expect(await settles(marker, (count) => count === 0)).toBe(0);
   });
 });
-
-/**
- * A repo's coverage floor and a module the suite barely touches. The floor is
- * per-file, so this one file decides the run; the bunfig is the fixture's own
- * because a tree with none is a tree bun collects over and floors at nothing.
- */
-function floored(covered: boolean, collection = ""): Tree {
-  return {
-    "bunfig.toml": `[test]\n${collection}coverageThreshold = { lines = 0.9, functions = 0.9 }\ncoverageSkipTestFiles = true\n`,
-    "lib.ts": `export function reached(): number {
-  return 1;
-}
-
-export function unreached(n: number): number {
-  const doubled = n * 2;
-  const shifted = doubled - 3;
-  return shifted;
-}
-`,
-    "lib.test.ts": `import { expect, test } from "bun:test";
-import { reached, unreached } from "./lib.ts";
-
-test("reached", () => {
-  expect(reached()).toBe(1);
-});
-${
-  covered
-    ? `
-test("unreached", () => {
-  expect(unreached(2)).toBe(1);
-});
-`
-    : ""
-}`,
-  };
-}
-
-/**
- * A `sudo` of the suite's own, first on PATH, standing in for sudo and the
- * ci-seal helper: the call the step makes to it is graded here, on any
- * machine, and the namespace it takes is graded by the sealed cases above,
- * where sudo runs the helper. It logs each call, one argument
- * a line, refuses any call that is not the helper's documented shape, and runs
- * the command the way the helper promises to — with that PATH and TMPDIR and
- * nothing else — or fails every call when `refuse` is set.
- */
-function standIn(refuse = false): (root: string) => Promise<Record<string, string>> {
-  return async (root) => {
-    const bin = join(root, "stand-in");
-    await mkdir(bin);
-    const script = [
-      "#!/usr/bin/env bash",
-      `printf '%s\\n' "$@" '--end--' >> "${join(root, "seal.calls")}"`,
-      refuse ? "exit 1" : "",
-      `[ "$1 $2 $3" = "--non-interactive ${SEAL} --path" ] || exit 64`,
-      '[ "$5 $7" = "--tmpdir --" ] || exit 64',
-      "path=$4 tmp=$6; shift 7",
-      'exec env -i PATH="$path" TMPDIR="$tmp" "$@"',
-      "",
-    ].join("\n");
-    await Bun.write(join(bin, "sudo"), script);
-    await chmod(join(bin, "sudo"), 0o755);
-    const tmp = join(root, "own-tmp");
-    await mkdir(tmp);
-    return { PATH: `${bin}:${process.env["PATH"] ?? ""}`, TMPDIR: tmp };
-  };
-}
 
 /** Each call the stand-in took, as its argument list. */
 async function calls(root: string): Promise<string[][]> {
@@ -411,13 +268,7 @@ test("reads its TMPDIR", () => {
 // TMPDIR handed as an empty string, which a process reads as no directory.
 describe("the call the step makes to the seal", () => {
   test("is the helper, handed this PATH and TMPDIR, and the suite sees that TMPDIR", async () => {
-    let root = "";
-    let handed: Record<string, string> = {};
-    const { status, output } = await ran(READS_TMPDIR, "", PATH, "false", async (at) => {
-      root = at;
-      handed = await standIn()(at);
-      return handed;
-    });
+    const { root, handed, status, output } = await ran(READS_TMPDIR, "", PATH, "false", standIn());
     expect(status).toBe(0);
     expect(output).toContain(`tmpdir=${handed["TMPDIR"] ?? ""}`);
     const [probe, run] = await calls(root);
@@ -435,9 +286,7 @@ describe("the call the step makes to the seal", () => {
   });
 
   test("hands an unset or empty TMPDIR as /tmp, which is what a process reads it as", async () => {
-    let root = "";
-    const { status } = await ran(READS_TMPDIR, "", PATH, "false", async (at) => {
-      root = at;
+    const { root, status } = await ran(READS_TMPDIR, "", PATH, "false", async (at) => {
       const handed = await standIn()(at);
       return { PATH: handed["PATH"] ?? "", TMPDIR: "" };
     });

@@ -217,11 +217,22 @@ on:
         default: ""
       test-suite-evidence:
         description: >-
-          The artifact name for the junit report. A matrix that runs more than one leg
-          must give each its own or the run fails on the duplicate. Empty takes
-          test-suite's own name, which is where that default lives.
+          The artifact name for the junit report. A matrix calling this workflow more
+          than once must give each call its own or the run fails on the duplicate;
+          the legs of one call name their own. Empty takes test-suite's own name,
+          which is where that default lives.
         type: string
         default: ""
+      test-shards:
+        description: >-
+          How many legs the unit suite runs as, at once: a whole number from 1 to
+          16. 1 runs it in the static job. Above 1, the static job runs everything
+          else, a `suite` job runs that many legs of bun's --shard, and a `test`
+          job after them fails unless every leg passed and grades the coverage
+          floor once over all of them. For a suite that cannot finish inside the
+          static job's time limit.
+        type: number
+        default: 1
       fuzz-seed:
         description: >-
           The seed the fuzzer generates from: paste the number a failing run printed
@@ -374,6 +385,7 @@ jobs:
           BUILD: ${{ inputs.build }}
           BUILD_CACHE: ${{ inputs['build-cache'] }}
           AFFECTED: ${{ inputs.affected }}
+          TEST_SHARDS: ${{ inputs['test-shards'] }}
         run: |
           set -euo pipefail
           wrong=0
@@ -462,12 +474,18 @@ jobs:
           if [ "$BUILD" != true ] && [ -n "$BUILD_CACHE" ]; then
             refuse "build-cache needs build: true; the paths it names are kept around the build that input runs"
           fi
+          # Sixteen, as the most legs the matrix below has a row for.
+          if [[ ! $TEST_SHARDS =~ ^[0-9]+$ ]] || ((TEST_SHARDS < 1 || TEST_SHARDS > 16)); then
+            refuse "test-shards reads \"$TEST_SHARDS\" — it takes a whole number from 1 to 16: 1 runs the suite in the static job, and more splits it into that many legs"
+          elif [ "$MUTATION_LANE" = true ] && ((TEST_SHARDS > 1)); then
+            refuse "mutation-lane: true needs test-shards: 1 — the lane grades the suite in the job that runs it, and with legs no job runs the whole suite; run the lane in a workflow whose suite fits one job"
+          fi
           if [ "$AFFECTED" = true ] && [ ! -f turbo.json ]; then
             refuse "affected: true needs a turbo.json at the repository root — --affected is turbo's flag, and without turbo it is an argument this repo's build and typecheck scripts would be handed and refuse"
           fi
           exit "$wrong"
 
-      - uses: zerefukun/dev-config/.github/actions/secret-scan@b03e26176ddc695c032c60c9f4be57d057ac55a3 # v0.79.2
+      - uses: zerefukun/dev-config/.github/actions/secret-scan@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
 
@@ -482,33 +500,33 @@ jobs:
       # The declarative gates read the tree as committed, so they run before the
       # install: a repo that has drifted out of the contract says so in seconds
       # rather than after a full dependency resolution.
-      - uses: zerefukun/dev-config/.github/actions/repo-contract@b03e26176ddc695c032c60c9f4be57d057ac55a3 # v0.79.2
+      - uses: zerefukun/dev-config/.github/actions/repo-contract@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
         with:
           database: ${{ inputs.database }}
           exemptions: ${{ inputs.contract-exemptions }}
           data-jobs-external: ${{ inputs['data-jobs-external'] }}
           operations-timed-otherwise: ${{ inputs['operations-timed-otherwise'] }}
 
-      - uses: zerefukun/dev-config/.github/actions/stack-gate@b03e26176ddc695c032c60c9f4be57d057ac55a3 # v0.79.2
+      - uses: zerefukun/dev-config/.github/actions/stack-gate@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
         with:
           stack-allowlist: ${{ inputs.stack-allowlist }}
 
       # The caller's own workflows were schema-checked and pin-checked by
       # nothing until this ran here. Needs the Bun that setup-bun installed.
-      - uses: zerefukun/dev-config/.github/actions/lint-workflows@b03e26176ddc695c032c60c9f4be57d057ac55a3 # v0.79.2
+      - uses: zerefukun/dev-config/.github/actions/lint-workflows@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
 
-      - uses: zerefukun/dev-config/.github/actions/suppression-hygiene@b03e26176ddc695c032c60c9f4be57d057ac55a3 # v0.79.2
+      - uses: zerefukun/dev-config/.github/actions/suppression-hygiene@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
 
       - if: inputs['duplicate-code']
-        uses: zerefukun/dev-config/.github/actions/duplicate-code@b03e26176ddc695c032c60c9f4be57d057ac55a3 # v0.79.2
+        uses: zerefukun/dev-config/.github/actions/duplicate-code@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
 
       # docs/gates/shell-scripts.md — nothing else here reads a repo's own shell.
-      - uses: zerefukun/dev-config/.github/actions/shell-scripts@b03e26176ddc695c032c60c9f4be57d057ac55a3 # v0.79.2
+      - uses: zerefukun/dev-config/.github/actions/shell-scripts@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
 
       - if: inputs.compose
-        uses: zerefukun/dev-config/.github/actions/compose-lint@b03e26176ddc695c032c60c9f4be57d057ac55a3 # v0.79.2
+        uses: zerefukun/dev-config/.github/actions/compose-lint@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
 
-      - uses: zerefukun/dev-config/.github/actions/install@b03e26176ddc695c032c60c9f4be57d057ac55a3 # v0.79.2
+      - uses: zerefukun/dev-config/.github/actions/install@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
         with:
           git-ssh-key: ${{ secrets['git-ssh-key'] }}
 
@@ -518,7 +536,7 @@ jobs:
       # packages alone leaves lint, knip and the root typecheck reading files
       # nothing wrote this run.
       - if: inputs.build
-        uses: zerefukun/dev-config/.github/actions/build@b03e26176ddc695c032c60c9f4be57d057ac55a3 # v0.79.2
+        uses: zerefukun/dev-config/.github/actions/build@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
         with:
           cache: ${{ inputs['build-cache'] }}
 
@@ -539,7 +557,8 @@ jobs:
           bun run typecheck ${TURBO_AFFECTED:-}
       - run: bun run knip
 
-      - uses: zerefukun/dev-config/.github/actions/test-suite@b03e26176ddc695c032c60c9f4be57d057ac55a3 # v0.79.2
+      - if: inputs.test-shards == 1
+        uses: zerefukun/dev-config/.github/actions/test-suite@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
         with:
           nightly: ${{ inputs.nightly }}
           test-network: ${{ inputs['test-network'] }}
@@ -562,11 +581,98 @@ jobs:
       # minutes hold, and it then points at changing fewer domain files.
       - if: inputs['mutation-lane']
         timeout-minutes: 10
-        uses: zerefukun/dev-config/.github/actions/mutation-lane@b03e26176ddc695c032c60c9f4be57d057ac55a3 # v0.79.2
+        uses: zerefukun/dev-config/.github/actions/mutation-lane@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
         with:
           mutation-floor: ${{ inputs['mutation-floor'] }}
           mutation-tests: ${{ inputs['mutation-tests'] }}
           mutation-case-timeout: ${{ inputs['mutation-case-timeout'] }}
+
+  # The suite as legs, each a runner of its own running bun's --shard of it.
+  suite:
+    # The values the static job accepts as legs and no other, so a refused
+    # test-shards starts no runner: 2.5 and 17 are above 1 too.
+    if: ${{ contains(fromJSON('[2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]'), inputs.test-shards) && !inputs.mutation-lane }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ inputs.nightly && 60 || 15 }}
+    outputs:
+      evidence: ${{ steps.suite.outputs.evidence }}
+    strategy:
+      # Every leg runs to its end, so one run names every failing test.
+      fail-fast: false
+      # 1 to n, read out of a table by n: an expression has no range, and a
+      # job that computed the list would be a runner billed a minute for it.
+      matrix:
+        shard: ${{ fromJSON('[[],[1],[1,2],[1,2,3],[1,2,3,4],[1,2,3,4,5],[1,2,3,4,5,6],[1,2,3,4,5,6,7],[1,2,3,4,5,6,7,8],[1,2,3,4,5,6,7,8,9],[1,2,3,4,5,6,7,8,9,10],[1,2,3,4,5,6,7,8,9,10,11],[1,2,3,4,5,6,7,8,9,10,11,12],[1,2,3,4,5,6,7,8,9,10,11,12,13],[1,2,3,4,5,6,7,8,9,10,11,12,13,14],[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15],[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]]')[inputs.test-shards] }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The static job's checkout, so the suite reads the tree it reads there.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - uses: zerefukun/dev-config/.github/actions/install@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
+        with:
+          git-ssh-key: ${{ secrets['git-ssh-key'] }}
+
+      - if: inputs.build
+        uses: zerefukun/dev-config/.github/actions/build@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
+        with:
+          cache: ${{ inputs['build-cache'] }}
+
+      - id: suite
+        uses: zerefukun/dev-config/.github/actions/test-suite@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
+        with:
+          nightly: ${{ inputs.nightly }}
+          test-network: ${{ inputs['test-network'] }}
+          test-suite-evidence: ${{ inputs['test-suite-evidence'] }}
+          shard: ${{ format('{0}/{1}', matrix.shard, inputs.test-shards) }}
+
+  # The suite's one check name when it runs as legs: a branch rule cannot name
+  # a leg, whose name carries its number.
+  test:
+    needs: suite
+    # Run whatever the legs ended in, so a failed leg fails this job rather
+    # than skipping it, which a branch rule reads as passing.
+    if: ${{ !cancelled() && contains(fromJSON('[2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]'), inputs.test-shards) && !inputs.mutation-lane }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Every leg passed
+        env:
+          LEGS: ${{ needs.suite.result }}
+        run: |
+          set -euo pipefail
+          if [ "$LEGS" != success ]; then
+            echo "::error::the suite's legs ended $LEGS — the failing tests are in the legs' logs and junit reports; a fix is a new commit and a new run, and re-running the failed jobs helps only a leg the runner failed rather than a test"
+            exit 1
+          fi
+
+      # Every attempt's legs: a re-run of failed jobs runs only the failed legs
+      # and this job, so a leg that passed before is in an earlier attempt's
+      # artifact, and the floor takes each shard's latest.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ${{ format('{0}-shard-*', needs.suite.outputs.evidence) }}
+          path: ${{ runner.temp }}/legs
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - uses: zerefukun/dev-config/.github/actions/test-suite/floor@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
+        with:
+          legs: ${{ runner.temp }}/legs
+          shards: ${{ inputs.test-shards }}
 
   database:
     if: inputs.database == 'postgres'
@@ -597,12 +703,12 @@ jobs:
         with:
           node-version: 24
 
-      - uses: zerefukun/dev-config/.github/actions/install@b03e26176ddc695c032c60c9f4be57d057ac55a3 # v0.79.2
+      - uses: zerefukun/dev-config/.github/actions/install@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
         with:
           git-ssh-key: ${{ secrets['git-ssh-key'] }}
 
       - if: inputs.build
-        uses: zerefukun/dev-config/.github/actions/build@b03e26176ddc695c032c60c9f4be57d057ac55a3 # v0.79.2
+        uses: zerefukun/dev-config/.github/actions/build@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
         with:
           cache: ${{ inputs['build-cache'] }}
 
@@ -613,7 +719,7 @@ jobs:
       # reaches them and nothing else the job starts collides with them;
       # README's "Where it runs" has the rest.
       - id: services
-        uses: zerefukun/dev-config/.github/actions/services@b03e26176ddc695c032c60c9f4be57d057ac55a3 # v0.79.2
+        uses: zerefukun/dev-config/.github/actions/services@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
         with:
           command: start
 
@@ -641,7 +747,7 @@ jobs:
                   console.log(`PORT=${s.port}`); s.stop(true);' >> "$GITHUB_ENV"
           printf 'DATABASE_URL=%s\nREDIS_URL=%s\n' "$DATABASE_URL" "$REDIS_URL" >> "$GITHUB_ENV"
 
-      - uses: zerefukun/dev-config/.github/actions/db-gate@b03e26176ddc695c032c60c9f4be57d057ac55a3 # v0.79.2
+      - uses: zerefukun/dev-config/.github/actions/db-gate@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
         with:
           upgrade-gate: ${{ inputs.upgrade-gate }}
           semantic-fixtures: ${{ inputs['semantic-fixtures'] }}
@@ -670,6 +776,6 @@ jobs:
       # Under always(), so a gate that failed still leaves nothing running and
       # nothing on the runner's disk.
       - if: always()
-        uses: zerefukun/dev-config/.github/actions/services@b03e26176ddc695c032c60c9f4be57d057ac55a3 # v0.79.2
+        uses: zerefukun/dev-config/.github/actions/services@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
         with:
           command: stop

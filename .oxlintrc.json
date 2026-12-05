@@ -1,5 +1,8 @@
 {
   "$schema": "https://raw.githubusercontent.com/oxc-project/oxc/main/npm/oxlint/configuration_schema.json",
+  // Both bases: this repo declares `tailwindcss` for the design-system base's
+  // suite, and the repo contract it runs on itself holds a Tailwind repo to
+  // that base like any other.
   "extends": ["./oxlint.base.json", "./design-system.base.json"],
   "env": { "node": true, "es2024": true },
   // `dist/**` is what `bun run build` writes from the exports `tsdown.config.ts`

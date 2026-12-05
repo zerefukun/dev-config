@@ -137,11 +137,11 @@ would land in the log as whatever those lines happen to spell, which is worse
 than no reason because it reads like the whole one. A multi-line value is
 refused outright.
 
-There is no per-file form of this. `bun test` grades coverage over one process
-against `bunfig.toml`'s `coverageThreshold`, so splitting the suite into a
-sealed run and an open one would grade each half against the whole floor and
-fail both — a lane split that costs the coverage gate is not a lane split worth
-having.
+There is no per-file form of this. A suite split into a sealed run and an open
+one is two runs whose coverage has to be joined before the floor can grade it,
+as the legs below join theirs, and a file's functions joined that way are only
+bounded, so the floor would settle fewer files than the whole run does. A suite
+that needs the network anywhere is unsealed whole, and its reason says where.
 
 ## The limit a test is given
 
@@ -237,6 +237,102 @@ passed, because the argv is the same and the run is honestly green. The repo
 declares the floor; this step is what applies it; the key is how a repo would
 take that decision back, in either direction.
 
+## The suite as legs
+
+A suite that cannot finish inside the static job's time limit runs as legs.
+`check.yml`'s `test-shards` input, a whole number from 1 to 16, is how many. At
+1, the default, the suite runs in the static job, which is its unit lane. Above
+1, the static job runs everything else, and the unit lane is the `suite` job,
+which runs that many legs at once, each on a
+runner of its own. A leg makes the static job's checkout, install and build,
+then runs this step with `shard` set to its `i/n`, under the static job's time
+limit. A failing leg does not cancel the others, so one run names every
+failing test.
+
+The step appends `--shard=i/n`, bun's own flag, to the suite command the way it
+appends the coverage and reporter flags, so the `test` script decides the rest:
+`--parallel`, `--timings` and anything else it passes to `bun test`. bun splits
+the test files among the legs, so each file runs in exactly one. Each leg is
+held to everything a whole run is held to: the seal, a junit report, no skipped
+test and no assertion-free one. A leg whose shard selects no test file passes
+with no report under bun, so the step refuses it with every run that wrote no
+report: `test-shards` has to be at most the number of test files. A `test`
+script that names a bun config of its own (`--config`, `-c`) is refused before
+the leg runs, for the reason below. `test-shards` is checked by the static job,
+and neither the legs nor the `test` job start on a value it refuses.
+
+The `test` job runs after the legs, whatever they ended in, and is the suite's
+one check name for a branch rule, since a leg's name carries its number. It
+fails unless every leg succeeded, and then grades the coverage floor.
+
+### The floor over the legs
+
+bun applies `coverageThreshold` to each file of the run it makes, so a leg run
+under the repo's bunfig fails on any file its part of the suite leaves under the
+floor, which is most files a test elsewhere covers. bun has no flag that leaves
+a declared floor off. A leg therefore runs under `--config` pointing at a copy
+of the working directory's `bunfig.toml` without the keys the leg owns, and
+every other key kept, and its verdict is still its exit status. The leg owns
+`coverageThreshold`, and `coverage`, `coverageReporter` and `coverageDir`,
+which bun takes from the bunfig over the flags the leg appends, so a copy
+keeping them would write no lcov where the `test` job reads it. Leaving the
+floor off any other way changes the run: an empty config drops the repo's
+`preload`, `pathIgnorePatterns` and coverage ignores.
+
+Each leg writes its coverage as lcov. Every leg uploads it, with
+`coverageThreshold` as the repo wrote it, in the artifact
+`<test-suite-evidence>-shard-<i>-attempt-<n>`, and only a leg that passed
+carries the mark naming its shard. The `test` job downloads every one, refuses a
+run in which a shard's latest attempt carries no mark, and applies the floor per
+file, by bun's rule, which `_lib/coverage-threshold.ts` reads for this job and
+the [repo contract](repo-contract.md) alike: a file fails where the share of its
+lines, or of its functions, the suite reached is under the floor; a file with no
+lines or no functions is not under it; a number is the floor for both; a table
+naming any of `lines`, `functions` and `statements` floors lines and functions
+at what it names and at 0.9 for the one it leaves out, and `statements` floors
+nothing; a table naming none of them is no floor (probed, bun 1.4.3 and 1.4.4).
+Each failing file is named with its share and the lines the legs left
+unreached.
+
+What bun instruments in a file depends on what the run compiled (probed, bun
+1.4.3 and 1.4.4). A nested function is counted only once the function around it has run,
+and a function never compiled is one block whose lines a compiled one splits, so
+a leg that loads a file and calls nothing lists a line a fuller run drops.
+
+**Lines are graded exactly.** A line counts where every leg that loaded the file
+instruments it, and it is reached where any leg reached it, which is how the run
+of the whole suite reads it.
+
+**Functions are bounded, not exact.** bun's lcov carries how many functions a
+run counted and reached, and not which, and the count itself moves with what
+the run compiled: a leg that never ran a function never counts the ones nested
+in it. So the whole suite counted at least the most any leg counted and at most
+their sum, and reached at least the most any leg reached and at most their sum.
+The highest share those allow is the sum reached over the most counted, and the
+lowest is the most reached over the sum counted. A file fails only when even
+the highest share is under the floor, which no reading of the legs could clear,
+and passes unnamed only when the lowest share clears it. A file between the two
+passes, and the `test` job's summary names it with both shares. Failing it
+instead would make the verdict depend on which test files share a leg, and
+bun's partition moves whenever a `--timings` file moves, so one tree would pass
+on one run and fail on the next.
+
+So under legs, a file whose function coverage is under the floor while its
+lines clear it can pass, where the same suite run whole fails it, and the band
+is wide: a file two legs each load and count alike sits in it whenever the
+floor is above half. A test file that runs in one leg and reaches the floor
+for that file's functions takes it out of the band.
+
+### Re-running failed legs
+
+GitHub's "re-run failed jobs" runs the failed legs again and the `test` job,
+which depends on them; a leg that passed keeps its result. That helps only a leg
+the runner failed: a failing test fails again, and its fix is a new commit and
+a new run. Artifacts belong to the run, and an attempt cannot upload under a
+name an earlier one took, so a leg's name carries its attempt. The `test` job
+finds every attempt's legs and reads each shard from its latest, which has to
+carry the mark. A leg reads nothing of another leg's.
+
 ## The run the report proves happened
 
 `bun test` writes a junit report, and three facts are read back off it:
@@ -254,7 +350,9 @@ take that decision back, in either direction.
   indistinguishable from a test that never ran.
 
 The report is uploaded whatever happened to the run, because a failing suite is
-exactly when the per-test detail is worth having.
+exactly when the per-test detail is worth having. A run as a leg uploads its
+`test-suite-shard` directory beside it: the config it ran under, the flags it
+appended, its coverage, the floor it left off and, once it passed, its mark.
 
 ## Cancellation
 

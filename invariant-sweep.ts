@@ -68,6 +68,8 @@ import {
   type TestType,
 } from "@playwright/test";
 
+import { answering } from "./invariant-sweep-answering.ts";
+
 /** The name the page-side script calls, and the name the fixture exposes. One constant, two ends. */
 const REPORTER = "__invariantSweep";
 
@@ -78,11 +80,21 @@ const DRAINER = "__invariantSweepDrain";
 const ACTOR = "__invariantSweepActing";
 
 /**
- * How long after the user acts a layout shift is still theirs, in ms: the
- * window the Layout Instability spec sets `hadRecentInput` by, which the
- * fixture applies after each action it marks as well.
+ * How long a layout shift is still the person's after they act, or after the
+ * last answer their act asked for settles, in ms: the window the Layout
+ * Instability spec sets `hadRecentInput` by.
  */
 const RECENT = 500;
+
+/**
+ * The input events a person's act opens an answering window at: the excluding
+ * inputs of the Layout Instability spec, section 2.4, that a page's listener
+ * sees. Its `change` is the fixture's to mark, as `UNPROMPTED`.
+ */
+const EXCLUDING = ["pointerdown", "mousedown", "keydown"] as const;
+
+/** The Response methods that read its body whole, whose settling is a fetch's answer arriving. */
+const READING = ["arrayBuffer", "blob", "bytes", "formData", "json", "text"] as const;
 
 /** The calls that replace a page's document, each drained first. */
 const REPLACING = ["goto", "reload", "goBack", "goForward", "setContent"] as const;
@@ -101,7 +113,8 @@ const QUIET = 500;
 /**
  * How long a document that never armed — one whose `load` or whose fonts never
  * arrive — is waited out, in ms: the 5s Playwright's own `expect` gives a page
- * to come good.
+ * to come good. The same 5s is the longest an answering window stays open
+ * after the input that opened it.
  */
 const CAP = 5_000;
 
@@ -231,19 +244,26 @@ const DRAIN = `window.${DRAINER}()`;
  *
  * Layout shifts are not measured at those moments: the browser hands each one
  * to the observer as an entry, from the first frame the document paints, and
- * every entry is a violation unless the user caused it. The browser says so by
- * marking it `hadRecentInput`; the fixture says so for an `UNPROMPTED` action
- * by calling `ACTOR` with the action's own id as it starts and as it returns.
- * An entry is the action's when it starts between the action's own input and
- * `RECENT` after its return. Its own input is the last `input` or `change`
- * event of its run: the last trusted one, which only the browser's own input
- * path makes and `fill` takes, or failing one the last of any kind, since
+ * every entry is a violation unless it starts inside an answering window. A
+ * window opens at a trusted `EXCLUDING` event, or for an `UNPROMPTED` action,
+ * which the fixture marks by calling `ACTOR` with the action's own id as it
+ * starts and as it returns. The action's window opens at its own input and
+ * stretches to `RECENT` after its return. Its own input is the last `input` or
+ * `change` event of its run: the last trusted one, which only the browser's own
+ * input path makes and `fill` takes, or failing one the last of any kind, since
  * `selectOption` and `setInputFiles` dispatch theirs from script; or its return
  * if it set off none. The last rather than the first, because what comes before
  * an action's own input, a page's own dispatch while the action waits for its
- * element or another action's input, is not this action's. An entry observed
- * while any action runs is held until they all return, because its windows are
- * not known before then; any other is judged as it is observed.
+ * element or another action's input, is not this action's.
+ *
+ * `answering` keeps the windows, and is told of each input, action and
+ * request. A request is a `fetch` or an `XMLHttpRequest`. A fetch is answered
+ * when its headers arrive, and again when a `READING` method of its Response
+ * settles, which is told as a read of that fetch. Each wrapper hands every
+ * value, error and rejection through as the browser's own call gave it. An
+ * entry observed while any action runs is held until they all return, because
+ * the action's window is not known before then; any other is judged as it is
+ * observed.
  *
  * The reporter is read once, here, so a page that later replaces the global
  * does not replace where its reports go.
@@ -326,27 +346,86 @@ const WATCH = `(() => {
     if (dx !== 0) legs.push(Math.abs(dx) + "px " + (dx > 0 ? "right" : "left"));
     return legs.length ? legs.join(" and ") : "by less than a pixel";
   };
-  const marks = [];
+  const windows = (${answering.toString()})(${RECENT}, ${CAP});
   const held = [];
   const running = new Map();
+  const listen = EventTarget.prototype.addEventListener;
+  const unlisten = EventTarget.prototype.removeEventListener;
+  const then = Promise.prototype.then;
   const judge = (entry) => {
-    if (marks.some(({ from, to }) => entry.startTime >= from && entry.startTime <= to + ${RECENT})) return;
+    if (windows.person(entry.startTime)) return;
     const sources = entry.sources.slice(0, ${OFFENDERS});
     const score = "score " + entry.value.toFixed(4);
     const moved = sources.length
       ? sources.map((source) => named(source) + " moved " + travel(source)).join(", ")
       : "something moved";
     say("layout-shift", sources.length ? sources.map(named).join(", ") : score,
-      score + ", with no input in the ${RECENT}ms before: " + moved);
+      score + ", with no input, or answer to a request an input began, in the ${RECENT}ms before: " + moved);
   };
   window.${ACTOR} = (edge, id) => {
-    if (edge === "start") return void running.set(id, { trusted: undefined, any: undefined });
+    if (edge === "start") {
+      return void running.set(id, { trusted: undefined, any: undefined, acting: windows.acting() });
+    }
     const now = performance.now();
     // Undefined for an action that replaced the document: it ends in one it never started in.
     const action = running.get(id);
     running.delete(id);
-    marks.push({ from: (action && (action.trusted ?? action.any)) ?? now, to: now });
+    if (action) windows.acted(action.acting, action.trusted ?? action.any ?? now, now);
+    else windows.input(now);
     if (running.size === 0) held.splice(0).forEach(judge);
+  };
+  for (const type of ${JSON.stringify(EXCLUDING)}) {
+    window.addEventListener(type, (event) => {
+      if (event.isTrusted) windows.input(event.timeStamp);
+    }, true);
+  }
+  const answered = new WeakMap();
+  const fetching = window.fetch;
+  window.fetch = function (...args) {
+    const request = windows.requested(performance.now());
+    let answer;
+    try {
+      answer = fetching.apply(this, args);
+    } catch (error) {
+      windows.answered(request, performance.now());
+      throw error;
+    }
+    return then.call(answer,
+      (response) => { answered.set(response, request); windows.answered(request, performance.now()); return response; },
+      (error) => { windows.answered(request, performance.now()); throw error; });
+  };
+  for (const name of ${JSON.stringify(READING)}) {
+    // \`bytes\` is missing from Chromium before 132, and defining it there
+    // would answer a page's own feature check wrongly.
+    if (!(name in Response.prototype)) continue;
+    const reading = Response.prototype[name];
+    Response.prototype[name] = function (...args) {
+      const read = reading.apply(this, args);
+      const fetched = answered.get(this);
+      if (fetched === undefined) return read;
+      const request = windows.requested(performance.now(), fetched);
+      return then.call(read,
+        (value) => { windows.answered(request, performance.now()); return value; },
+        (error) => { windows.answered(request, performance.now()); throw error; });
+    };
+  }
+  // Begun at the call and settled at \`loadend\`, which a synchronous request
+  // fires without a \`loadstart\`.
+  const sending = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.send = function (...args) {
+    let request;
+    const settled = () => windows.answered(request, performance.now());
+    // Throws the browser's own TypeError for a receiver that is no event
+    // target, exactly as its send does, before a request is begun.
+    listen.call(this, "loadend", settled, { once: true });
+    request = windows.requested(performance.now());
+    try {
+      return sending.apply(this, args);
+    } catch (error) {
+      unlisten.call(this, "loadend", settled, { once: true });
+      windows.answered(request, performance.now());
+      throw error;
+    }
   };
   for (const type of ["input", "change"]) {
     window.addEventListener(type, (event) => {

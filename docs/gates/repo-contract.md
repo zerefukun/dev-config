@@ -22,10 +22,10 @@ fail — it stops existing. `repo-contract` reads them and says so.
 | `.oxlintrc.json` extends `design-system.base.json`, when any manifest depends on `tailwindcss`                                                                           | without it a page using a raw colour, an arbitrary value or a restyled shared component passes lint                                                          |
 | `lefthook.yml` scans staged files with gitleaks pre-commit, runs nothing pre-push, and nothing merges into it                                                            | a committed key is burned, the chain runs once on the state that lands, at landing or in CI, and the gate reads only that file                               |
 | `.env` untracked and ignored, `.env.example` tracked, neither `.env.example` nor `.env.enc` caught by a pattern                                                          | a blanket `.env.*` rule silently deletes the two files that have to ship                                                                                     |
-| `CONTEXT.md` (or `CONTEXT-MAP.md`), `CLAUDE.md`                                                                                                                          | the docs spine                                                                                                                                               |
+| `CONTEXT.md` (or `CONTEXT-MAP.md`), `CLAUDE.md`, which loads 24,000 bytes or fewer with its imports                                                                      | the docs spine, which an agent carries on every turn                                                                                                         |
 | `db:migrate` exists, when `database` is anything but `none`                                                                                                              | whichever gate replays this repo's migrations replays them through it                                                                                        |
 | a job `uses:` this repo's `check.yml` at a 40-hex SHA                                                                                                                    | a tag is a name someone else can repoint                                                                                                                     |
-| `ci.yml` has a top-level `concurrency` block with `cancel-in-progress: true` and a `group` naming `github.ref` and `github.event_name` inside `${{ }}`, `ci-call` or not | a repo's runs queue on its one runner, and the event keeps a push and a nightly from cancelling each other                                                   |
+| `ci.yml` has a top-level `concurrency` block with `cancel-in-progress: true` and a `group` naming `github.ref` and `github.event_name` inside `${{ }}`, `ci-call` or not | a run a newer push replaced still holds a hosted machine, and the event keeps a push and a nightly from cancelling each other                                |
 | `lifecycle` reads `"dev"` or `"live"`, and never moves back down                                                                                                         | it is what every rule under "Going live" below reconfigures off                                                                                              |
 
 ## What decides which rules run
@@ -36,11 +36,15 @@ live somewhere the gate never opens.
 
 **The coverage floor is graded by what bun does with it, not by whether it is
 there.** It has to be a number above 0, or a table whose every key is one of the
-three floors bun reads — `lines`, `functions`, `statements` — each above 0. Bun
-enforces none of the other ways of writing one: a floor at or below zero, an
-empty table, and a key it does not recognise are all ignored in silence (probed,
-bun 1.4.0). An unrecognised key is refused rather than skipped for the same
-reason `0` is: it is a floor its author believes is being applied.
+three bun recognises — `lines`, `functions`, `statements` — each above 0. Bun
+grades lines and functions alone: a number floors both, and a table floors each
+at what it names and at 0.9 where it names neither, so `{ statements = 0.5 }`
+floors lines and functions at 0.9 and statements at nothing (probed, bun 1.4.3
+and 1.4.4). A floor at or below zero fails nothing, and an empty table or one
+naming only keys bun does not recognise is no floor at all. An unrecognised key
+is refused rather than skipped for the same reason `0` is: it is a floor its
+author believes is being applied. `.github/actions/_lib/coverage-threshold.ts`
+is the one reading of the field, which the test-suite floor takes too.
 
 Two keys are graded and the rest of `[test]` is the repo's own: the threshold
 above, and `coverage`, which must be **absent**. Either spelling of it is
@@ -54,10 +58,10 @@ loudly: that repo passes this gate, reports a floor, and is graded by nothing.
 instead.
 
 **The pin is `exact`, and `saveExact` is not a spelling of it.** Bun reads the
-first and ignores the second — probed as a matched pair on both ends of the
-range this fleet runs, with `HOME` neutralised so no user bunfig decides it:
-`bun add lodash` writes `4.18.1` under `exact = true` on 1.3.11 and 1.4.0, and
-`^4.18.1` under `saveExact = true` on both, which is exactly what declaring
+first and ignores the second — probed as a matched pair on 1.3.11, 1.4.0 and
+1.4.4, the floor this contract holds a repo to, with `HOME` neutralised so no
+user bunfig decides it: `bun add lodash` writes `4.18.1` under `exact = true` on
+each, and `^4.18.1` under `saveExact = true` on each, which is exactly what declaring
 neither does. A gate asking for the second was asking for a line that pins
 nothing, and that is worse than asking for nothing — the repo carries the field,
 passes this contract, and its next `bun add` writes a range straight past the
@@ -302,6 +306,48 @@ Nor a range that is absurd rather than open. The probe is two versions, not a
 proof, so something admitting everything under a ceiling nobody will reach —
 `>=0.0.0 <999998` — passes it. Writing a semver solver of this repo's own is the
 only thing that would close that, and no manifest has ever contained one.
+
+## What an agent loads for CLAUDE.md
+
+An agent carries the root `CLAUDE.md` on every turn, with every file it imports,
+so the contract refuses one that loads more than 24,000 bytes. Exactly 24,000
+passes. The refusal gives the count and the limit, and where imports carry
+weight, each file counted with its bytes:
+
+```
+::error file=CLAUDE.md::CLAUDE.md loads 24011 bytes into an agent's context on every turn, counted as CLAUDE.md 11, AGENTS.md 24000, over the limit of 24000 — keep there what an agent needs on every turn to work in this repo, and move the rest to the docs, README sections and head comments it points at, which an agent reads when its work reaches them
+```
+
+The bytes counted are the ones Claude Code loads, following its
+[memory documentation](https://code.claude.com/docs/en/memory#import-additional-files):
+
+- **Bytes, not characters.** A file of accented or other multi-byte text counts
+  each character at its UTF-8 width.
+- **What Claude Code strips is not counted.** An HTML block that opens with a
+  comment loads with its comments stripped, as the documentation says of a
+  block-level comment, so those comments are not counted. An inline comment,
+  one inside a paragraph, loads and is counted.
+- **Imports are followed.** An `@path` outside a code span or code block imports
+  that file, its path relative to the file that holds it, and an imported file
+  is followed in turn, four hops deep at most. A `CLAUDE.md` that is only
+  `@AGENTS.md` is counted with `AGENTS.md`. Each file is counted once, so two
+  files importing each other count each once.
+- **A mention is not an import.** An `@path` in a code span, a code block, an
+  HTML comment of either kind or an HTML block is not followed, and neither is an `@` that follows a character
+  other than whitespace, such as an email address. Put a path in backticks to
+  mention it without importing it.
+- **An import that loads nothing is refused by name.** An `@path` inside the
+  repository that names no file makes the agent load nothing for it, so the
+  contract refuses it, whatever the total.
+- **The shared canon is not counted.** An import outside the repository, a home
+  path such as `@~/claude-shared/principles.md` or a path that leaves the root,
+  is the canon every repo shares and a file CI cannot read.
+
+`.claude/CLAUDE.md`, `.claude/rules/` and `CLAUDE.local.md` also load into an
+agent's context and are not counted. No repo in the fleet keeps instructions
+there. When one moves text there to pass this limit, those files join the count.
+
+`docs-spine` waives this check with the rest of the docs spine.
 
 # Going live
 
@@ -733,7 +779,7 @@ with:
 | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `config-lineage`   | _where_ the configs inherit from — not whether they exist                                                                                                                                 |
 | `ci-call`          | the SHA-pinned call into `check.yml`, and with it the `upgrade-gate: true` a live repo passes to that call, since there is no call to pass it to — not the workflow's `concurrency` block, so a `ci.yml` that is missing or will not parse is still refused |
-| `docs-spine`       | the glossary and `CLAUDE.md`                                                                                                                                                              |
+| `docs-spine`       | the glossary and `CLAUDE.md`, its size included                                                                                                                                           |
 | `lifecycle-retire` | the comparison with the base ref's `lifecycle`, for a repo being deliberately wound down — not the field itself, and refused once it is waiving nothing                                   |
 | `secrets`          | the `.env` / `.env.example` shape, for a repo with no runtime environment                                                                                                                 |
 

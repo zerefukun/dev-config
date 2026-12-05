@@ -14,6 +14,7 @@ import {
   record,
   repoFiles,
 } from "../_lib/gate.ts";
+import { floorOf, THRESHOLD_KEYS } from "../_lib/coverage-threshold.ts";
 import { checkPins, isExactVersion } from "../_lib/dependency-specs.ts";
 import { declaredIn } from "../_lib/lifecycle.ts";
 import {
@@ -23,6 +24,7 @@ import {
   CI_WORKFLOW,
   type DatabaseGates,
 } from "./ci-workflow.ts";
+import { checkClaudeMdLoad } from "./claude-md.ts";
 import { checkOffReasons } from "./lint-switch-offs.ts";
 import { checkLifecycle, checkLive, lifecycleAtBase, ownsDatabase } from "./live.ts";
 import { checkRequestTiming } from "./request-timing.ts";
@@ -246,30 +248,26 @@ async function checkLineage(
   return problems;
 }
 
-/** The three floors bun reads out of the table form; it ignores every other key in silence. */
-const COVERAGE_FLOORS = ["lines", "functions", "statements"];
-
-const NEEDS_COVERAGE_FLOOR = `[test] coverageThreshold must be a floor a run can fail — a number above 0, or a table of ${COVERAGE_FLOORS.join(
+const NEEDS_COVERAGE_FLOOR = `[test] coverageThreshold must be a floor a run can fail — a number above 0, or a table of ${THRESHOLD_KEYS.join(
   ", ",
 )} floors above 0`;
 
 /**
- * Whether the declared threshold can fail a run. Bun takes a number or a table
- * of the floors above and enforces none of the other ways of writing one: a
- * floor at or below zero, an empty table, and a key outside those three are all
- * ignored in silence (bun 1.4.0). So `coverageThreshold = 0` and
- * `{ line = 0.9 }` are both a declared threshold no run can breach — which is
- * the coverage gate absent, wearing the field that says it is there.
+ * Whether the declared threshold can fail a run, by the one reading of it
+ * (`_lib/coverage-threshold.ts`), and declares nothing that reading ignores: a
+ * floor at or below zero fails nothing, and a key bun does not recognise is a
+ * floor its author believes is applied. So `coverageThreshold = 0` and
+ * `{ line = 0.9 }` are refused — the coverage gate absent, wearing the field
+ * that says it is there.
  */
 function floorsCoverage(threshold: unknown): boolean {
   if (typeof threshold === "number") return threshold > 0;
   if (!isObject(threshold)) return false;
-  const floors = Object.entries(threshold);
   return (
-    floors.length > 0 &&
-    floors.every(
-      ([name, floor]) => COVERAGE_FLOORS.includes(name) && typeof floor === "number" && floor > 0,
-    )
+    Object.entries(threshold).every(
+      ([name, floor]) =>
+        THRESHOLD_KEYS.some((key) => key === name) && typeof floor === "number" && floor > 0,
+    ) && floorOf(threshold) !== undefined
   );
 }
 
@@ -318,18 +316,18 @@ async function checkBunfig(root: string): Promise<Problem[]> {
   }
   problems.push(...checkReleaseAgeExcludes(install["minimumReleaseAgeExcludes"]));
   // `exact`, and not `saveExact`, because `saveExact` is a key bun does not
-  // read. Probed as a matched pair on both ends of the range this fleet runs —
-  // `bun add lodash` under each key alone, HOME neutralised so no user bunfig
-  // decides it: `exact = true` writes `4.18.1` on bun 1.3.11 and 1.4.0, and
-  // `saveExact = true` writes `^4.18.1` on both, exactly as declaring neither
-  // does. A gate asking for the second was asking for a line that pins nothing,
+  // read. Probed as a matched pair on bun 1.3.11, 1.4.0 and 1.4.4, the floor
+  // the contract holds a repo to — `bun add lodash` under each key alone, HOME
+  // neutralised so no user bunfig decides it: `exact = true` writes `4.18.1` on
+  // each, and `saveExact = true` writes `^4.18.1` on each, exactly as declaring
+  // neither does. A gate asking for the second was asking for a line that pins nothing,
   // which is worse than asking for nothing: the repo carries the field, passes
   // the contract, and its next `bun add` writes a range anyway.
   if (install["exact"] !== true) {
     problems.push({
       file: "bunfig.toml",
       message:
-        "[install] exact must be true — `saveExact` is not the key bun reads (probed, bun 1.3.11 and 1.4.0: under it `bun add` writes a caret range), and a floating spec is what the release-age window above exists to keep out of the lockfile",
+        "[install] exact must be true — `saveExact` is not the key bun reads (probed, bun 1.3.11 to 1.4.4: under it `bun add` writes a caret range), and a floating spec is what the release-age window above exists to keep out of the lockfile",
     });
   }
   if (test["coverage"] !== undefined) {
@@ -491,7 +489,9 @@ async function checkDocs(root: string): Promise<Problem[]> {
       message: "the domain glossary is missing (CONTEXT.md or CONTEXT-MAP.md)",
     });
   }
-  if (!(await Bun.file(`${root}/CLAUDE.md`).exists())) {
+  if (await Bun.file(`${root}/CLAUDE.md`).exists()) {
+    problems.push(...(await checkClaudeMdLoad(root)));
+  } else {
     problems.push({ file: "CLAUDE.md", message: "CLAUDE.md is missing" });
   }
   return problems;
