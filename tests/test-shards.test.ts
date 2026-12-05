@@ -98,6 +98,22 @@ describe("each leg's artifact", () => {
   });
 });
 
+// A re-run leg uploads under the name its first attempt took, and only a leg
+// may replace it. Killed: `overwrite: true` for every caller, which lets an
+// unsharded matrix whose legs share a name lose one leg's report in silence
+// where upload-artifact would have refused the second.
+test("the test-suite action replaces an artifact only for a shard", async () => {
+  const action = record(
+    Bun.YAML.parse(
+      await Bun.file(new URL("../.github/actions/test-suite/action.yml", import.meta.url)).text(),
+    ),
+  );
+  const upload = stepsOf(record(action["runs"])).find((step) =>
+    textAt(step, "uses").startsWith("actions/upload-artifact@"),
+  );
+  expect(record(upload?.["with"])["overwrite"]).toBe("${{ inputs.shard != '' }}");
+});
+
 describe("the test job", () => {
   // A job whose needs failed is skipped unless its condition asks otherwise,
   // and a branch rule reads a skipped check as passing.

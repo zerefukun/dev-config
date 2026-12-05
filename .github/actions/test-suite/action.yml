@@ -272,7 +272,8 @@ runs:
         # bun writes it before either check reads it, but a run that died on the
         # command itself never got that far.
         if-no-files-found: ignore
-        # Artifacts belong to the run rather than to an attempt, so a re-run of
-        # a failed job uploads under a name its first attempt took, and
-        # upload-artifact refuses a name that exists unless told to replace it.
-        overwrite: true
+        # A leg only: artifacts belong to the run rather than to an attempt, so
+        # a re-run leg uploads under the name its first attempt took. Anywhere
+        # else a name that exists is two jobs sharing one, which the refusal
+        # is what says.
+        overwrite: ${{ inputs.shard != '' }}

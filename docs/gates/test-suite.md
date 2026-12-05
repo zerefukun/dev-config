@@ -283,14 +283,29 @@ number is the floor for both; a table that names one takes 0.9 for the other;
 an empty table is no floor (probed, bun 1.4.3). Each failing file is named with
 its share and the lines the legs left unreached.
 
-Lines are joined exactly: each leg lists every instrumented line of a file it
-loaded, and a line counts as reached where any leg reached it. Functions cannot
-be joined that way, because bun's lcov carries how many functions a run reached
-and not which. The most any one leg reached is the least the suite reached, and
-the sum over the legs, at most the file's count, is the most. A file whose floor
-falls between the two cannot be settled from the legs, and it fails by name
-rather than passing over a share nobody measured. A test file that runs in one
-leg and reaches the floor for that file settles it.
+What bun instruments in a file depends on what the run compiled (probed, bun
+1.4.3). A nested function is counted only once the function around it has run,
+and a function never compiled is one block whose lines a compiled one splits, so
+a leg that loads a file and calls nothing lists a line a fuller run drops.
+
+**Lines are graded exactly.** A line counts where every leg that loaded the file
+instruments it, and it is reached where any leg reached it, which is how the run
+of the whole suite reads it.
+
+**Functions are bounded, not exact.** bun's lcov carries how many functions a
+run reached and not which. The largest count any leg reports is the file's
+count; the most any one leg reached is the least the suite reached; the sum
+over the legs, at most the count, is the most. A file fails only when even the
+most is under the floor, which no reading of the legs could clear. A file whose
+floor falls between the two bounds passes, and the `test` job's note names it
+with both bounds. Failing it instead would make the verdict depend on which
+test files share a leg, and bun's partition moves whenever a `--timings` file
+moves, so one tree would pass on one run and fail on the next.
+
+So under legs, a file whose function coverage is under the floor while its
+lines clear it can pass, where the same suite run whole fails it. A test file
+that runs in one leg and reaches the floor for that file's functions takes it
+out of the band.
 
 ### Re-running failed legs
 

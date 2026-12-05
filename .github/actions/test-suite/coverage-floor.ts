@@ -166,12 +166,20 @@ function runs(numbers: readonly number[]): string {
  * lines or the functions it reached, over those it has, are under the floor,
  * and a file with none of one is not under it.
  *
- * Lines are joined exactly, since each leg names every instrumented line. The
- * functions are not joinable, because bun reports a count and not which
- * functions: the most reached in any one leg is the least the whole suite
- * reached, and the sum is the most. A file is graded on that range, and where
- * the floor falls inside it the legs cannot settle the file, which fails it
- * rather than passing over a share nobody measured.
+ * Which lines and functions bun instruments depends on what the run compiled
+ * (probed, 1.4.3): a nested function counts only once its parent has run, and
+ * a function left uncompiled is one block whose lines a compiled one splits,
+ * so a file loaded and never called lists a line a fuller run drops. A line
+ * is therefore one every leg that loaded the file instruments, reached where
+ * any leg reached it, which is the whole run's reading of it.
+ *
+ * Functions cannot be joined, because bun reports how many a run reached and
+ * not which. The legs' largest count is the file's, the most any one leg
+ * reached is the least the suite reached, and the sum, at most the count, is
+ * the most. A file fails only when even the most is under the floor. One
+ * whose floor falls between the two is named in the note and passes: which
+ * test files share a leg moves with every `--timings` file, so a verdict on
+ * that band would change between runs of one tree.
  */
 export function graded(legs: readonly Leg[]): Verdict {
   const [first] = legs;
@@ -189,14 +197,20 @@ export function graded(legs: readonly Leg[]): Verdict {
 
   const sources = [...new Set(legs.flatMap((leg) => [...leg.files.keys()]))].toSorted();
   const problems: Problem[] = [];
+  const band: string[] = [];
   for (const file of sources) {
     const seen = legs.flatMap((leg) => {
       const covered = leg.files.get(file);
       return covered === undefined ? [] : [covered];
     });
     const lines = new Map<number, boolean>();
-    for (const covered of seen) {
-      for (const [line, hit] of covered.lines) lines.set(line, (lines.get(line) ?? false) || hit);
+    for (const line of new Set(seen.flatMap((covered) => [...covered.lines.keys()]))) {
+      if (seen.every((covered) => covered.lines.has(line))) {
+        lines.set(
+          line,
+          seen.some((covered) => covered.lines.get(line) === true),
+        );
+      }
     }
     const reached = [...lines.values()].filter(Boolean).length;
     if (lines.size > 0 && reached / lines.size < floor.lines) {
@@ -210,11 +224,7 @@ export function graded(legs: readonly Leg[]): Verdict {
       });
     }
 
-    const found = new Set(seen.map((covered) => covered.functionsFound));
-    const [functions] = found;
-    if (functions === undefined || found.size > 1) {
-      throw new Error(`the legs count different functions in ${file}: ${[...found].join(", ")}`);
-    }
+    const functions = Math.max(...seen.map((covered) => covered.functionsFound));
     if (functions === 0) continue;
     const least = Math.max(...seen.map((covered) => covered.functionsHit));
     const most = Math.min(
@@ -222,16 +232,21 @@ export function graded(legs: readonly Leg[]): Verdict {
       seen.reduce((sum, covered) => sum + covered.functionsHit, 0),
     );
     if (least / functions >= floor.functions) continue;
+    if (most / functions >= floor.functions) {
+      band.push(`${file} (${least} to ${most} of ${functions})`);
+      continue;
+    }
     problems.push({
       file,
-      message:
-        most / functions < floor.functions
-          ? `at most ${most} of its ${functions} functions are covered across the legs, ${percent(most, functions)}, under the floor's ${percent(floor.functions, 1)}: a test calling those it leaves uncalled lifts it`
-          : `between ${least} and ${most} of its ${functions} functions are covered across the legs, and the floor's ${percent(floor.functions, 1)} falls in between: bun reports how many functions a leg reached and not which, so legs that each reach part of this file cannot be added up — the most any one leg reached is ${percent(least, functions)}, and test files that run in one leg and reach the floor for it settle it`,
+      message: `at most ${most} of its ${functions} functions are covered across the legs, ${percent(most, functions)}, under the floor's ${percent(floor.functions, 1)}: a test calling those it leaves uncalled lifts it`,
     });
   }
+  const unsettled =
+    band.length === 0
+      ? ""
+      : `; passed without proof that their functions reach the floor, since bun counts the functions a leg reached and not which, and only the bounds are known: ${band.join(", ")}`;
   return {
-    note: `coverage floor of ${percent(floor.lines, 1)} of lines and ${percent(floor.functions, 1)} of functions, over ${sources.length} files from ${legs.length} legs`,
+    note: `coverage floor of ${percent(floor.lines, 1)} of lines and ${percent(floor.functions, 1)} of functions, over ${sources.length} files from ${legs.length} legs; functions are counted out of the most any leg compiled${unsettled}`,
     problems,
   };
 }
