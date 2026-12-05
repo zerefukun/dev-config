@@ -399,6 +399,30 @@ function pagesFor(embed: string): Map<string, { readonly type: string; readonly 
           `fetch("/answer?after=${HELD}").then((r) => r.json()).then(() => { ${PUSH} });`,
         ),
       },
+      // A synchronous request, for which the browser fires `loadend` and no `loadstart`.
+      "/sync-xhr": {
+        type: "text/html",
+        body: answering(
+          `const x = new XMLHttpRequest(); x.open("GET", "/answer?after=${ANSWERED_AFTER}", false); x.send(); ${PUSH}`,
+        ),
+      },
+      // The page's own listener, added before the request is sent, stops every
+      // later listener of its `loadstart`.
+      "/stopped-xhr": {
+        type: "text/html",
+        body: answering(
+          `const x = new XMLHttpRequest(); x.addEventListener("loadstart", (event) => event.stopImmediatePropagation()); x.open("GET", "/answer?after=${ANSWERED_AFTER}"); x.addEventListener("load", () => { ${PUSH} }); x.send();`,
+        ),
+      },
+      // Every misuse of a request the page can make, each checked against the
+      // error the browser gives it, with a console error for any that differs;
+      // and a rejection left unhandled, which has to reach the page unhandled.
+      "/misused": {
+        type: "text/html",
+        body: answering(
+          `const refused = (name, words, act) => { const same = (error) => { if (error.name !== name || !error.message.includes(words)) console.error(name + " with " + words + " became " + error.name + ": " + error.message); }; let answer; try { answer = act(); } catch (error) { return void same(error); } if (!(answer instanceof Promise)) return void console.error("nothing refused " + words); answer.then(() => console.error("nothing rejected " + words), same); }; const x = new XMLHttpRequest(); refused("InvalidStateError", "'send'", () => x.send()); x.open("GET", "/answer?after=0"); x.send(); refused("InvalidStateError", "'send'", () => x.send()); x.abort(); refused("TypeError", "Illegal invocation", () => XMLHttpRequest.prototype.send.call({})); refused("TypeError", "Illegal invocation", () => XMLHttpRequest.prototype.send.call(document)); refused("TypeError", "'fetch'", () => fetch.call({}, "/answer?after=0")); refused("TypeError", "'fetch'", () => fetch("http://[")); refused("TypeError", "'json'", () => Response.prototype.json.call({})); addEventListener("unhandledrejection", (event) => { event.preventDefault(); document.body.setAttribute("data-unhandled", event.reason.name); }); fetch("http://[");`,
+        ),
+      },
       // A body that never ends, taken as a stream, and the content moving on a clock.
       "/endless": {
         type: "text/html",

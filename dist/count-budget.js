@@ -1,4 +1,4 @@
-import { test as test$1 } from "./invariant-sweep.js";
+import { t as test$1 } from "./invariant-sweep-BYKMVzVv.js";
 import { link, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join, relative } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
