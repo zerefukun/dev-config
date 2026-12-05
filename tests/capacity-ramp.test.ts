@@ -585,14 +585,14 @@ describe("CI runs no ramp", () => {
   // calls are read for the k6 loader; the loader itself is the command's.
   test("no job of check.yml, and no action it calls, loads k6", async () => {
     const workflow = await Bun.file(join(ROOT, ".github/workflows/check.yml")).text();
-    const called = [...workflow.matchAll(/dev-config\/\.github\/actions\/([\w-]+)@/gu)].map(
+    const called = [...workflow.matchAll(/dev-config\/\.github\/actions\/([\w/-]+)@/gu)].map(
       ([, name]) => name ?? "",
     );
     expect(called).toContain("db-gate");
     expect(workflow).not.toMatch(/k6/iu);
     for (const action of new Set(called)) {
       const directory = join(ROOT, ".github/actions", action);
-      for (const file of await readdir(directory)) {
+      for (const file of await Array.fromAsync(new Bun.Glob("**").scan(directory))) {
         expect(`${action}/${file}: ${await Bun.file(join(directory, file)).text()}`).not.toMatch(
           /k6\.sh|\$K6\b/u,
         );
