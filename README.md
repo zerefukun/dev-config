@@ -1612,6 +1612,11 @@ suite needs on the host's loopback, which drops the seal, the junit report and
 the two checks over it that refuse a skipped test and an assertion-free one:
 this repo is the one repo not held to them (dev-config#58).
 
+A few cases run the real `sudo`: the sealed lane of `tests/test-suite.test.ts`
+and the cases that read a hidden process. On a machine whose rule is that
+nothing runs under sudo, set `DEV_CONFIG_NO_SUDO=1`, and those cases fail at
+once with a line naming it instead of reaching sudo.
+
 The gates are TypeScript under `.github/actions/*/`, and `bun run test` is what
 proves each one refuses a violating tree and passes a clean one — the suites
 build a real git repository per case, because the gates ask git what is tracked
@@ -2077,22 +2082,23 @@ it runs. Effect says which, per input.
 | `route-allowlist`            | `""`     | Routes the fuzzer sends no generated request to, as `METHOD /path -- why` entries, one per line; one without a reason, one that is not a route and one naming a route the app does not serve are each refused. Needs `database: postgres`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `route-retire`               | `""`     | Routes this repo has deliberately stopped serving, as `METHOD /path -- why` entries matching the base ref's `routes.snapshot.json`, one per line. Graded where the `lifecycle` field says `live`, which is where the base ref's routes are held at all; an entry without a reason, one the base ref never served, one the app still serves, and the whole input on a repo that holds nothing are all refused. Needs `database: postgres`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `test-network`               | `""`     | Why this repo's suite has to reach a real network. Empty runs the suite sealed in a network namespace with nothing but loopback in it, so a live call fails where it is written. The reason is the input, and it is read in review like the reason on a lint directive.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `test-suite-evidence`        | `""`     | The artifact name for the junit report, for a matrix that runs more than one leg. Empty takes `test-suite`'s own name, which is where that default lives.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `test-suite-evidence`        | `""`     | The artifact name for the junit report, for a matrix that calls `check.yml` more than once. Empty takes `test-suite`'s own name, which is where that default lives.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `test-shards`                | `1`      | How many legs the unit suite runs as, from 1 to 16. 1 runs it in the static job. Above 1, the `suite` job runs that many legs of bun's `--shard` at once, and the `test` job after them fails unless every leg passed and grades the coverage floor once over all of them; branch protection names `test`. Refused outside 1 to 16. Needs `mutation-lane: false`. [test-suite](docs/gates/test-suite.md#the-suite-as-legs) has the legs and the floor's rule.                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
 Under `test-shards` above 1, each leg names its junit artifact
-`<test-suite-evidence>-shard-<i>` itself, and the `test` job downloads those.
+`<test-suite-evidence>-shard-<i>-attempt-<n>` itself, and the `test` job
+downloads every attempt's and reads each shard from its latest.
 The `test` job adds one job to the run: it downloads the legs' coverage, sets
 up Bun and Node and grades the floor, which takes under a minute on the
 fixtures here, and a hosted job is billed by the started minute.
 
 Both evidence names default to a constant, and an artifact name may be claimed
 once per run — so a caller that runs `check.yml` as a **matrix** has to give each
-leg its own `db-gate-evidence` and `test-suite-evidence`, or the second leg to
+entry its own `db-gate-evidence` and `test-suite-evidence`, or the second entry to
 upload fails on the duplicate. The two have to differ from each other as well as
-between legs: one value used for both hands a single leg's static and database
+between entries: one value used for both hands a single entry's static and database
 jobs the same artifact name, which is the same collision one job later. Prefix
-with the input's own name — `db-gate-evidence-<leg>` — and both are covered.
+with the input's own name — `db-gate-evidence-<entry>` — and both are covered.
 
 The defaults are constants deliberately: the alternative is deriving them from
 the matrix index, which GitHub does not
@@ -2540,8 +2546,9 @@ and filing on one is how a repo collects a duplicate issue a night.
 ### Where each gate is written down
 
 `repo-contract`, `stack-gate`, `lint-workflows`, `suppression-hygiene`,
-`duplicate-code`, `shell-scripts`, `compose-lint`, `test-suite` and
-`mutation-lane` run in the static job; `db-gate` is the
+`duplicate-code`, `shell-scripts`, `compose-lint` and `mutation-lane` run in the
+static job, and `test-suite` does too unless `test-shards` splits it into the
+`suite` job's legs; `db-gate` is the
 database job, and the route compatibility floor and the route fuzzer are steps
 of it. Each
 but `lint-workflows` has its page under [`docs/gates/`](docs/gates/), listed in

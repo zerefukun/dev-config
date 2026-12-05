@@ -13,6 +13,7 @@ import {
   STEP,
   stepped,
 } from "./test-suite-step.ts";
+import { forbidSudo } from "./stand-in.ts";
 import { materialise, SPAWNED_CASE_MS, type Tree } from "./tree.ts";
 
 /**
@@ -216,6 +217,7 @@ describe("the sealed lane", () => {
   // it — inside a namespace nothing can see into, on a machine about to be
   // reclaimed.
   test("a cancelled step takes the suite down with it", async () => {
+    forbidSudo(PATH);
     const root = await materialise(SLOW);
     const marker = join(root, "junit.xml");
     const proc = Bun.spawn(["bash", "-c", STEP], {
@@ -266,13 +268,7 @@ test("reads its TMPDIR", () => {
 // TMPDIR handed as an empty string, which a process reads as no directory.
 describe("the call the step makes to the seal", () => {
   test("is the helper, handed this PATH and TMPDIR, and the suite sees that TMPDIR", async () => {
-    let root = "";
-    let handed: Record<string, string> = {};
-    const { status, output } = await ran(READS_TMPDIR, "", PATH, "false", async (at) => {
-      root = at;
-      handed = await standIn()(at);
-      return handed;
-    });
+    const { root, handed, status, output } = await ran(READS_TMPDIR, "", PATH, "false", standIn());
     expect(status).toBe(0);
     expect(output).toContain(`tmpdir=${handed["TMPDIR"] ?? ""}`);
     const [probe, run] = await calls(root);
@@ -290,9 +286,7 @@ describe("the call the step makes to the seal", () => {
   });
 
   test("hands an unset or empty TMPDIR as /tmp, which is what a process reads it as", async () => {
-    let root = "";
-    const { status } = await ran(READS_TMPDIR, "", PATH, "false", async (at) => {
-      root = at;
+    const { root, status } = await ran(READS_TMPDIR, "", PATH, "false", async (at) => {
       const handed = await standIn()(at);
       return { PATH: handed["PATH"] ?? "", TMPDIR: "" };
     });

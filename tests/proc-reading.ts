@@ -9,6 +9,7 @@ import { userInfo } from "node:os";
 
 import { procStat } from "../file-lock.ts";
 import { must } from "../narrowing.ts";
+import { forbidSudo } from "./stand-in.ts";
 
 /** Every process of a group that still runs. */
 export async function runningIn(group: number): Promise<number[]> {
@@ -106,6 +107,7 @@ export interface Ended {
  * is the namespace's first process, so everything in it dies when it exits.
  */
 export async function besideAHiddenProcess(script: string): Promise<Ended> {
+  forbidSudo(must(process.env["PATH"]));
   const me = userInfo();
   const sealed = Bun.spawn(
     [

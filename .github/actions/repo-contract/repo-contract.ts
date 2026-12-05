@@ -14,6 +14,7 @@ import {
   record,
   repoFiles,
 } from "../_lib/gate.ts";
+import { floorOf, THRESHOLD_KEYS } from "../_lib/coverage-threshold.ts";
 import { checkPins, isExactVersion } from "../_lib/dependency-specs.ts";
 import { declaredIn } from "../_lib/lifecycle.ts";
 import {
@@ -247,30 +248,26 @@ async function checkLineage(
   return problems;
 }
 
-/** The three floors bun reads out of the table form; it ignores every other key in silence. */
-const COVERAGE_FLOORS = ["lines", "functions", "statements"];
-
-const NEEDS_COVERAGE_FLOOR = `[test] coverageThreshold must be a floor a run can fail — a number above 0, or a table of ${COVERAGE_FLOORS.join(
+const NEEDS_COVERAGE_FLOOR = `[test] coverageThreshold must be a floor a run can fail — a number above 0, or a table of ${THRESHOLD_KEYS.join(
   ", ",
 )} floors above 0`;
 
 /**
- * Whether the declared threshold can fail a run. Bun takes a number or a table
- * of the floors above and enforces none of the other ways of writing one: a
- * floor at or below zero, an empty table, and a key outside those three are all
- * ignored in silence (bun 1.4.0). So `coverageThreshold = 0` and
- * `{ line = 0.9 }` are both a declared threshold no run can breach — which is
- * the coverage gate absent, wearing the field that says it is there.
+ * Whether the declared threshold can fail a run, by the one reading of it
+ * (`_lib/coverage-threshold.ts`), and declares nothing that reading ignores: a
+ * floor at or below zero fails nothing, and a key bun does not recognise is a
+ * floor its author believes is applied. So `coverageThreshold = 0` and
+ * `{ line = 0.9 }` are refused — the coverage gate absent, wearing the field
+ * that says it is there.
  */
 function floorsCoverage(threshold: unknown): boolean {
   if (typeof threshold === "number") return threshold > 0;
   if (!isObject(threshold)) return false;
-  const floors = Object.entries(threshold);
   return (
-    floors.length > 0 &&
-    floors.every(
-      ([name, floor]) => COVERAGE_FLOORS.includes(name) && typeof floor === "number" && floor > 0,
-    )
+    Object.entries(threshold).every(
+      ([name, floor]) =>
+        THRESHOLD_KEYS.some((key) => key === name) && typeof floor === "number" && floor > 0,
+    ) && floorOf(threshold) !== undefined
   );
 }
 

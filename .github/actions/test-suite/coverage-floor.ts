@@ -6,39 +6,8 @@
 import { mkdir, readdir } from "node:fs/promises";
 import { join } from "node:path";
 
+import { floorOf } from "../_lib/coverage-threshold.ts";
 import { isObject, type Problem, record, type Verdict } from "../_lib/gate.ts";
-
-/** The share of a file's lines and of its functions a run must reach, each from 0 to 1. */
-interface Floor {
-  readonly lines: number;
-  readonly functions: number;
-}
-
-/**
- * What bun 1.4.3 reads `[test] coverageThreshold` as, probed: a number is the
- * floor for both; a table names either and takes 0.9 for the other, which is
- * bun's own default; an empty table, or no key, is no floor. `statements` is
- * accepted and graded by nothing, so it is not read here either.
- */
-const UNNAMED = 0.9;
-
-function floorIn(bunfig: unknown): Floor | undefined {
-  const test = isObject(bunfig) ? bunfig["test"] : undefined;
-  const threshold = isObject(test) ? test["coverageThreshold"] : undefined;
-  if (typeof threshold === "number") return { lines: threshold, functions: threshold };
-  if (!isObject(threshold) || Object.keys(threshold).length === 0) return undefined;
-  const named = (key: string): number => {
-    const value = threshold[key];
-    if (value === undefined) return UNNAMED;
-    if (typeof value !== "number") {
-      throw new Error(
-        `bunfig.toml's coverageThreshold.${key} is ${JSON.stringify(value)}, not a number`,
-      );
-    }
-    return value;
-  };
-  return { lines: named("lines"), functions: named("functions") };
-}
 
 /** `i/n`, with `i` from 1 to `n`. */
 function shardOf(text: string): { readonly index: number; readonly count: number } {
@@ -52,31 +21,57 @@ function shardOf(text: string): { readonly index: number; readonly count: number
 }
 
 /**
- * Readies one leg in `leg`: `floor.json`, the floor the repo declares, and,
- * where the working directory has a `bunfig.toml`, `bunfig.toml`, that file
- * with the floor taken out and every other key kept, for the leg to run under
- * as `--config`. bun has no flag that switches a declared floor off, and under
- * `--coverage` it fails a leg on any file its part of the suite leaves under
- * the floor.
+ * The bunfig keys a leg owns: the floor, which the `test` job applies once
+ * over every leg, and where and whether coverage is written, which the job
+ * reads back from the one place the leg names. Left in the copy, bun takes
+ * each over the flag the leg appends.
  */
-export async function readyLeg(
-  workingDirectory: string,
-  shard: string,
-  leg: string,
-): Promise<void> {
+const LEG_OWNS = ["coverageThreshold", "coverage", "coverageReporter", "coverageDir"];
+
+/** A `test` script naming a bun config of its own, which `--config` would replace. */
+const OWN_CONFIG = /(?:^|\s)(?:--config|-c)(?:[=\s]|$)/u;
+
+/**
+ * Readies one leg in `leg`, from the working directory it runs in, and
+ * answers with the flags the step appends to the suite command, one a line in
+ * `leg/flags`: bun's `--shard`, the coverage the `test` job reads, and, where
+ * there is a `bunfig.toml`, `--config` naming a copy of it without the keys
+ * the leg owns. `threshold.json` beside them is `coverageThreshold` as the
+ * repo wrote it, for the `test` job to read: bun has no flag that switches a
+ * declared floor off, and under `--coverage` it fails a leg on any file its
+ * part of the suite leaves under the floor.
+ */
+export async function readyLeg(shard: string, leg: string): Promise<void> {
   shardOf(shard);
-  await mkdir(leg, { recursive: true });
-  const file = Bun.file(join(workingDirectory, "bunfig.toml"));
-  if (!(await file.exists())) {
-    await Bun.write(join(leg, "floor.json"), JSON.stringify(null));
-    return;
+  const manifest = Bun.file("package.json");
+  const script = (await manifest.exists())
+    ? record(record(await manifest.json())["scripts"])["test"]
+    : undefined;
+  if (typeof script === "string" && OWN_CONFIG.test(script)) {
+    throw new Error(
+      `the test script names a bun config of its own ("${script}"), and a shard runs under a copy of bunfig.toml without the coverage floor — move what that config sets into bunfig.toml to split the suite (docs/gates/test-suite.md)`,
+    );
   }
-  const bunfig = record(Bun.TOML.parse(await file.text()));
-  const floor = floorIn(bunfig);
-  const test = bunfig["test"];
-  if (isObject(test)) delete test["coverageThreshold"];
-  await Bun.write(join(leg, "bunfig.toml"), Bun.TOML.stringify(bunfig));
-  await Bun.write(join(leg, "floor.json"), JSON.stringify(floor ?? null));
+  await mkdir(leg, { recursive: true });
+  const flags = [
+    `--shard=${shard}`,
+    "--coverage-reporter=text",
+    "--coverage-reporter=lcov",
+    `--coverage-dir=${join(leg, "coverage")}`,
+  ];
+  const file = Bun.file("bunfig.toml");
+  const bunfig = (await file.exists()) ? record(Bun.TOML.parse(await file.text())) : undefined;
+  const test = bunfig?.["test"];
+  await Bun.write(
+    join(leg, "threshold.json"),
+    JSON.stringify(isObject(test) ? (test["coverageThreshold"] ?? null) : null),
+  );
+  if (bunfig !== undefined) {
+    if (isObject(test)) for (const key of LEG_OWNS) delete test[key];
+    await Bun.write(join(leg, "bunfig.toml"), Bun.TOML.stringify(bunfig));
+    flags.push(`--config=${join(leg, "bunfig.toml")}`);
+  }
+  await Bun.write(join(leg, "flags"), `${flags.join("\n")}\n`);
 }
 
 /** One file of one leg's lcov. */
@@ -134,8 +129,8 @@ function lcovFiles(text: string): Map<string, Covered> {
 
 /** One leg as its artifact holds it. */
 export interface Leg {
-  readonly shard: string;
-  readonly floor: Floor | undefined;
+  /** `coverageThreshold` as the repo wrote it, `null` where it wrote none. */
+  readonly threshold: unknown;
   readonly files: ReadonlyMap<string, Covered>;
 }
 
@@ -161,43 +156,50 @@ function runs(numbers: readonly number[]): string {
   return spans.join(", ");
 }
 
+function sum(values: readonly number[]): number {
+  return values.reduce((total, value) => total + value, 0);
+}
+
+/** A file in the band, as the job summary lists it. */
+interface Unsettled {
+  readonly file: string;
+  readonly lowest: number;
+  readonly highest: number;
+}
+
 /**
  * The floor over every leg, per file, by bun's rule: a file fails where the
  * lines or the functions it reached, over those it has, are under the floor,
  * and a file with none of one is not under it.
  *
  * Which lines and functions bun instruments depends on what the run compiled
- * (probed, 1.4.3): a nested function counts only once its parent has run, and
- * a function left uncompiled is one block whose lines a compiled one splits,
- * so a file loaded and never called lists a line a fuller run drops. A line
- * is therefore one every leg that loaded the file instruments, reached where
- * any leg reached it, which is the whole run's reading of it.
+ * (probed, 1.4.3 and 1.4.4): a nested function counts only once the function
+ * around it has run, and a function left uncompiled is one block whose lines
+ * a compiled one splits, so a file loaded and never called lists a line a
+ * fuller run drops. A line is therefore one every leg that loaded the file
+ * instruments, reached where any leg reached it, which is the whole run's
+ * reading of it.
  *
- * Functions cannot be joined, because bun reports how many a run reached and
- * not which. The legs' largest count is the file's, the most any one leg
- * reached is the least the suite reached, and the sum, at most the count, is
- * the most. A file fails only when even the most is under the floor. One
- * whose floor falls between the two is named in the note and passes: which
- * test files share a leg moves with every `--timings` file, so a verdict on
- * that band would change between runs of one tree.
+ * Functions cannot be joined, because bun reports how many a run counted and
+ * reached and not which. The whole run counts at least the most any leg
+ * counted and at most their sum, and reaches at least the most any leg reached
+ * and at most their sum. A file fails only when the highest share those allow
+ * is under the floor, and passes unnamed only when the lowest share clears it;
+ * between the two it passes and the job summary names it with both shares,
+ * since which test files share a leg moves with every `--timings` file, and a
+ * verdict on that band would change between runs of one tree.
  */
 export function graded(legs: readonly Leg[]): Verdict {
   const [first] = legs;
   if (first === undefined) throw new Error("no leg's coverage to grade");
-  const floor = first.floor;
-  const disagree = legs.filter((leg) => JSON.stringify(leg.floor) !== JSON.stringify(floor));
-  if (disagree.length > 0) {
-    throw new Error(
-      `the legs declare different floors (${legs.map((leg) => `${leg.shard}: ${JSON.stringify(leg.floor)}`).join(", ")}), and every leg checks out the one commit`,
-    );
-  }
+  const floor = floorOf(first.threshold ?? undefined);
   if (floor === undefined) {
     return { note: `no coverage floor declared, over ${legs.length} legs`, problems: [] };
   }
 
   const sources = [...new Set(legs.flatMap((leg) => [...leg.files.keys()]))].toSorted();
   const problems: Problem[] = [];
-  const band: string[] = [];
+  const band: Unsettled[] = [];
   for (const file of sources) {
     const seen = legs.flatMap((leg) => {
       const covered = leg.files.get(file);
@@ -224,69 +226,90 @@ export function graded(legs: readonly Leg[]): Verdict {
       });
     }
 
-    const functions = Math.max(...seen.map((covered) => covered.functionsFound));
-    if (functions === 0) continue;
-    const least = Math.max(...seen.map((covered) => covered.functionsHit));
-    const most = Math.min(
-      functions,
-      seen.reduce((sum, covered) => sum + covered.functionsHit, 0),
-    );
-    if (least / functions >= floor.functions) continue;
-    if (most / functions >= floor.functions) {
-      band.push(`${file} (${least} to ${most} of ${functions})`);
+    const counted = seen.map((covered) => covered.functionsFound);
+    const hit = seen.map((covered) => covered.functionsHit);
+    if (Math.max(...counted) === 0) continue;
+    const highest = Math.min(1, sum(hit) / Math.max(...counted));
+    const lowest = Math.max(...hit) / sum(counted);
+    if (lowest >= floor.functions) continue;
+    if (highest >= floor.functions) {
+      band.push({ file, lowest, highest });
       continue;
     }
     problems.push({
       file,
-      message: `at most ${most} of its ${functions} functions are covered across the legs, ${percent(most, functions)}, under the floor's ${percent(floor.functions, 1)}: a test calling those it leaves uncalled lifts it`,
+      message: `at most ${percent(highest, 1)} of its functions are covered across the legs, under the floor's ${percent(floor.functions, 1)}: a test calling those it leaves uncalled lifts it`,
     });
   }
-  const unsettled =
-    band.length === 0
-      ? ""
-      : `; passed without proof that their functions reach the floor, since bun counts the functions a leg reached and not which, and only the bounds are known: ${band.join(", ")}`;
   return {
-    note: `coverage floor of ${percent(floor.lines, 1)} of lines and ${percent(floor.functions, 1)} of functions, over ${sources.length} files from ${legs.length} legs; functions are counted out of the most any leg compiled${unsettled}`,
+    note: `coverage floor of ${percent(floor.lines, 1)} of lines and ${percent(floor.functions, 1)} of functions, over ${sources.length} files from ${legs.length} legs${band.length === 0 ? "" : `; ${band.length} passed with a share of functions the legs cannot settle, named in the job summary`}`,
+    ...(band.length === 0
+      ? {}
+      : {
+          table: [
+            "### Functions the legs cannot settle",
+            "",
+            "bun counts the functions a leg reached and not which, so for these files only the bounds of the whole suite's share are known, and the floor falls between them. A test file that runs in one leg and reaches the floor for the file settles it.",
+            "",
+            "| File | Lowest share | Highest share |",
+            "| ---- | ------------ | ------------- |",
+            ...band.map(
+              ({ file, lowest, highest }) =>
+                `| \`${file}\` | ${percent(lowest, 1)} | ${percent(highest, 1)} |`,
+            ),
+            "",
+          ].join("\n"),
+        }),
     problems,
   };
 }
 
+/** A leg's artifact name ends in its shard and the run attempt that uploaded it. */
+const ARTIFACT = /-shard-([1-9]\d*)-attempt-([1-9]\d*)$/u;
+
 /**
  * Every leg `count` asked for, out of `directory`, one artifact a directory,
- * each holding the `test-suite-shard` directory its leg uploaded:
- * `passed`, which a leg writes only once its suite passed and its report held,
- * naming its shard, then `floor.json` and `coverage/lcov.info`. A leg missing,
- * named twice or out of range is refused by name, since grading the floor over
- * part of the suite would pass files the missing legs left under it.
+ * each holding the `test-suite-shard` directory its leg uploaded. A re-run
+ * leg uploads beside its earlier attempts, so a shard is read from its latest
+ * attempt, which has to carry `passed`, the mark a leg writes only once its
+ * suite passed and its report held. A shard missing, or whose latest attempt
+ * did not pass, is refused by name: grading the floor over part of the suite
+ * would pass files the missing legs left under it.
  */
 export async function legsIn(directory: string, count: number): Promise<Leg[]> {
-  const legs = new Map<string, Leg>();
-  for (const artifact of (await readdir(directory)).toSorted()) {
-    const at = join(directory, artifact, "test-suite-shard");
+  const latest = new Map<number, { readonly attempt: number; readonly artifact: string }>();
+  for (const artifact of await readdir(directory)) {
+    const named = ARTIFACT.exec(artifact);
+    if (named === null) throw new Error(`${artifact} is not named as a leg's artifact`);
+    const [shard, attempt] = [Number(named[1]), Number(named[2])];
+    if (attempt > (latest.get(shard)?.attempt ?? 0)) latest.set(shard, { attempt, artifact });
+  }
+  const legs: Leg[] = [];
+  const missing: string[] = [];
+  for (let shard = 1; shard <= count; shard += 1) {
+    const found = latest.get(shard);
+    const at = join(directory, found?.artifact ?? "", "test-suite-shard");
     const passed = Bun.file(join(at, "passed"));
-    if (!(await passed.exists())) continue;
-    const shard = (await passed.text()).trim();
-    if (shardOf(shard).count !== count) {
-      throw new Error(`${artifact} is shard ${shard}, and this run has ${count} legs`);
+    if (found === undefined || !(await passed.exists())) {
+      missing.push(`${shard}/${count}`);
+      continue;
     }
-    if (legs.has(shard)) throw new Error(`shard ${shard} left two artifacts`);
-    const floor: unknown = await Bun.file(join(at, "floor.json")).json();
+    const mark = (await passed.text()).trim();
+    if (mark !== `${shard}/${count}`) {
+      throw new Error(`${found.artifact} is marked ${mark}, not shard ${shard}/${count}`);
+    }
     // bun writes no lcov at all for a run that loaded no file it reports on,
     // such as a leg whose tests import nothing but the runner (probed, 1.4.3).
     const lcov = Bun.file(join(at, "coverage", "lcov.info"));
-    legs.set(shard, {
-      shard,
-      floor: floor === null ? undefined : floorIn({ test: { coverageThreshold: floor } }),
+    legs.push({
+      threshold: await Bun.file(join(at, "threshold.json")).json(),
       files: (await lcov.exists()) ? lcovFiles(await lcov.text()) : new Map(),
     });
   }
-  const missing = Array.from({ length: count }, (_, at) => `${at + 1}/${count}`).filter(
-    (shard) => !legs.has(shard),
-  );
   if (missing.length > 0) {
     throw new Error(
-      `no passing leg left coverage for shard ${missing.join(", ")}: a leg writes it only once its suite passed, so re-run the failed legs`,
+      `no passing leg left coverage for shard ${missing.join(", ")} in its latest attempt: a leg marks its coverage only once its suite passed`,
     );
   }
-  return [...legs.values()];
+  return legs;
 }

@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { symlink } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { graded, legsIn } from "../.github/actions/test-suite/coverage-floor.ts";
-import { floored, PATH, type Run, standIn, stepped } from "./test-suite-step.ts";
+import { ACTION, floored, PATH, type Run, standIn, stepped } from "./test-suite-step.ts";
 import { materialise, scratch, type Tree } from "./tree.ts";
 
 /**
@@ -22,36 +22,63 @@ function files(count: number): Tree {
   );
 }
 
+const FAILS = `import { expect, test } from "bun:test";\n\ntest("fails", () => {\n  expect(1).toBe(2);\n});\n`;
+
 /** The names of the cases a report records. */
 function casesIn(report: string | undefined): string[] {
   return [...(report ?? "").matchAll(/<testcase name="([^"]*)"/gu)].map(([, name]) => name ?? "");
 }
 
-/** A leg's run, and its runner temp, which is its artifact. */
-type LegRun = Run & { readonly root: string };
-
-/** One leg of `tree`, through the stand-in seal, in a checkout of its own as a leg on a runner is. */
-async function leg(tree: Tree, shard: string): Promise<LegRun> {
-  let root = "";
-  const run = await stepped(tree, "", PATH, "false", async (at) => {
-    root = at;
-    return { ...(await standIn()(at)), SHARD: shard };
-  });
-  return { ...run, root };
+/**
+ * One leg of `tree`, through the stand-in seal, in a checkout of its own as a
+ * leg on a runner is; its root is its runner temp, which is its artifact.
+ */
+async function leg(tree: Tree, shard: string): Promise<Run> {
+  return stepped(tree, "", PATH, "false", async (at) => ({
+    ...(await standIn()(at)),
+    SHARD: shard,
+  }));
 }
 
-/** Every leg of `tree` split `count` ways, and a directory holding each as its artifact. */
-async function legs(tree: Tree, count: number): Promise<{ runs: LegRun[]; artifacts: string }> {
+/** A directory holding each run as the artifact named after it, as the `test` job downloads them. */
+async function downloaded(named: Record<string, Run>): Promise<string> {
+  const artifacts = await scratch();
+  await Promise.all(
+    Object.entries(named).map(([name, run]) => symlink(run.root, join(artifacts, name))),
+  );
+  return artifacts;
+}
+
+/** Every leg of `tree` split `count` ways, and a directory holding each as its first attempt's artifact. */
+async function legs(tree: Tree, count: number): Promise<{ runs: Run[]; artifacts: string }> {
   const runs = await Promise.all(
     Array.from({ length: count }, (_, at) => leg(tree, `${at + 1}/${count}`)),
   );
-  const artifacts = await scratch();
-  await Promise.all(
-    runs.map((run, at) =>
-      symlink(run.root, join(artifacts, `test-suite-evidence-shard-${at + 1}`)),
+  const artifacts = await downloaded(
+    Object.fromEntries(
+      runs.map((run, at) => [`test-suite-evidence-shard-${at + 1}-attempt-1`, run]),
     ),
   );
   return { runs, artifacts };
+}
+
+/** `coverage-floor.main.ts leg` in a checkout holding `tree`, as the step runs it. */
+async function readied(tree: Tree): Promise<{ status: number; output: string }> {
+  const root = await materialise(tree);
+  const proc = Bun.spawn(
+    [process.execPath, join(dirname(ACTION), "coverage-floor.main.ts"), "leg"],
+    {
+      cwd: root,
+      env: { ...process.env, INPUT_SHARD: "1/1", INPUT_LEG: join(root, "leg") },
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  );
+  const [out, err] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+  ]);
+  return { status: await proc.exited, output: out + err };
 }
 
 /** bun's own verdict on the tree, run whole under `--coverage`: the oracle for the floor. */
@@ -95,6 +122,19 @@ export function unused(): number {
 }
 `;
 
+/**
+ * z's five nested functions all run when z does; w's nine are counted once w
+ * runs and run only above 100. The whole run counts 16 and reaches 7.
+ */
+const NESTED_UNEVENLY = `export function z(n: number): number {
+${Array.from({ length: 5 }, (_, at) => `  const f${at} = () => ${at === 0 ? "n" : `f${at - 1}()`} + 1;\n`).join("")}  return f4();
+}
+
+export function w(n: number): number {
+${Array.from({ length: 9 }, (_, at) => `  const g${at} = () => ${at === 0 ? "n" : `g${at - 1}()`} + 1;\n`).join("")}  return n > 100 ? g8() : 0;
+}
+`;
+
 function calling(name: string, call: string, expected: string, from = "./lib.ts"): string {
   return `import { expect, test } from "bun:test";
 import { ${call.split("(")[0] ?? ""} } from "${from}";
@@ -119,7 +159,8 @@ describe("a suite run as legs", () => {
   // bun runs a shard with no file in it as green with no report.
   test("refuses a leg whose shard selects no test file", async () => {
     const { status, output } = await leg(files(2), "3/3");
-    expect(output).toContain("::error::shard 3/3 passed and wrote no junit report");
+    expect(output).toContain("::error::the suite passed and wrote no junit report");
+    expect(output).toContain("a leg (3/3) also writes none when its shard selects no test file");
     expect(status).not.toBe(0);
   });
 
@@ -137,22 +178,34 @@ describe("a suite run as legs", () => {
     const run = await leg(tree, "1/1");
     expect(run).toMatchObject({ status: 0 });
     expect(await Bun.file(join(run.root, "test-suite-shard", "passed")).text()).toBe("1/1\n");
-    expect(await Bun.file(join(run.root, "test-suite-shard", "floor.json")).json()).toEqual({
+    expect(await Bun.file(join(run.root, "test-suite-shard", "threshold.json")).json()).toEqual({
       lines: 0.9,
       functions: 0.9,
     });
   });
 
-  test("refuses a test script that names a config of its own", async () => {
-    const { status, output } = await leg(
-      {
-        ...files(1),
-        "package.json": JSON.stringify({ scripts: { test: "bun test --config=ci.toml" } }),
-      },
-      "1/1",
+  // `--config` replaces the bunfig whole, so a leg naming the copy would drop
+  // the script's own config, and one naming the script's would keep the floor.
+  // Killed: a match on the word alone, which refuses `--configure`-like flags
+  // and paths, and one on `--config=` alone, which lets `-c file` through.
+  const scripts: [string, "refused" | "readied"][] = [
+    ["bun test --config=ci.toml", "refused"],
+    ["bun test --config ci.toml", "refused"],
+    ["bun test -c ci.toml", "refused"],
+    ["bun test -c=ci.toml", "refused"],
+    ["bun test --config", "refused"],
+    ["bun test tests/abc-c x", "readied"],
+    ["bun test --configured-elsewhere", "readied"],
+    ["bun test", "readied"],
+  ];
+  test.each(scripts)("a test script of %p is %s", async (script, verdict) => {
+    const { status, output } = await readied({
+      "package.json": JSON.stringify({ scripts: { test: script } }),
+    });
+    expect(output.includes("::error::the test script names a bun config of its own")).toBe(
+      verdict === "refused",
     );
-    expect(output).toContain("::error::the test script names a bun config of its own");
-    expect(status).not.toBe(0);
+    expect(status === 0 ? "readied" : "refused").toBe(verdict);
   });
 
   // A leg that failed writes no `passed`, so the floor is never graded over
@@ -161,13 +214,37 @@ describe("a suite run as legs", () => {
     const { runs, artifacts } = await legs(
       {
         ...files(1),
-        "t2.test.ts": `import { expect, test } from "bun:test";\n\ntest("fails", () => {\n  expect(1).toBe(2);\n});\n`,
+        "t2.test.ts": FAILS,
       },
       2,
     );
     const failed = runs.findIndex((run) => run.status !== 0);
     expect(runs.filter((run) => run.status === 0)).toHaveLength(1);
     await expect(legsIn(artifacts, 2)).rejects.toThrow(`shard ${failed + 1}/2`);
+  });
+
+  // A re-run of the failed jobs uploads beside the attempts before it, and a
+  // shard is read from its latest. Killed: the first attempt read, any attempt
+  // that passed read, and attempts ordered as text, where 10 comes before 2.
+  test("reads each shard from its latest attempt, which has to have passed", async () => {
+    const [failed, first, second] = await Promise.all([
+      leg({ "t.test.ts": FAILS }, "1/1"),
+      leg(files(2), "1/2"),
+      leg(files(2), "2/2"),
+    ]);
+    expect([failed.status, first.status, second.status]).toEqual([1, 0, 0]);
+    const passedLast = await downloaded({
+      "test-suite-evidence-shard-1-attempt-2": failed,
+      "test-suite-evidence-shard-1-attempt-10": first,
+      "test-suite-evidence-shard-2-attempt-1": second,
+    });
+    expect(await legsIn(passedLast, 2)).toHaveLength(2);
+    const failedLast = await downloaded({
+      "test-suite-evidence-shard-1-attempt-2": first,
+      "test-suite-evidence-shard-1-attempt-10": failed,
+      "test-suite-evidence-shard-2-attempt-1": second,
+    });
+    await expect(legsIn(failedLast, 2)).rejects.toThrow("shard 1/2 in its latest attempt");
   });
 });
 
@@ -231,12 +308,27 @@ describe("the floor graded over the legs", () => {
       "a file one leg loads and the other runs, whose nested functions only the second compiles",
       "passes",
       {
-        "bunfig.toml": `[test]\ncoverageThreshold = { lines = 0.8, functions = 0.7 }\n${LEG_FLOOR}`,
+        "bunfig.toml": `[test]\ncoverageThreshold = { lines = 0.7, functions = 0.7 }\n${LEG_FLOOR}`,
         "lib.ts": NESTED,
         "a.test.ts": `import { expect, test } from "bun:test";\nimport "./lib.ts";\n\ntest("loads", () => {\n  expect(1).toBe(1);\n});\n`,
         "b.test.ts": calling("outer", "outer(1)", "2"),
       },
     ],
+    // Killed: a leg's copy keeping the repo's reporter or directory, which bun
+    // takes over the flags the leg appends, so the leg writes no lcov where
+    // the job reads it and the floor passes over nothing.
+    ...['coverageReporter = ["text"]\n', 'coverageDir = "elsewhere"\n'].map(
+      (setting): [string, "fails", Tree] => [
+        `a file under the floor, with ${setting.trim()} in the bunfig`,
+        "fails",
+        {
+          "bunfig.toml": `[test]\ncoverageThreshold = { lines = 0.9, functions = 0.9 }\n${setting}${LEG_FLOOR}`,
+          "lib.ts": BRANCHES,
+          "a.test.ts": calling("positive", "pick(1)", '"positive"'),
+          "b.test.ts": calling("positive again", "pick(2)", '"positive"'),
+        },
+      ],
+    ),
   ];
 
   test.each(rows)("%s %s, as bun's verdict on the whole tree does", async (_row, verdict, tree) => {
@@ -252,20 +344,48 @@ describe("the floor graded over the legs", () => {
   });
 
   // Where the legs cannot give bun's verdict: bun counts the functions a run
-  // reached and not which, so the file passes and the note names its bounds.
-  // Killed: a file in that band failed, a verdict that would move with every
-  // timings file that moves the partition.
-  test("a file whose functions the legs reach in parts passes, named with its bounds", async () => {
-    const tree: Tree = {
-      "bunfig.toml": `[test]\ncoverageThreshold = { lines = 0.1, functions = 0.9 }\n${LEG_FLOOR}`,
-      "lib.ts": TWO_FUNCTIONS,
-      "a.test.ts": calling("f", "f()", "1"),
-      "b.test.ts": calling("g", "g()", "2"),
-    };
-    const [whole, { artifacts }] = await Promise.all([unsharded(tree), legs(tree, 2)]);
-    expect(whole.status).toBe(0);
-    const { problems, note } = graded(await legsIn(artifacts, 2));
-    expect(problems).toEqual([]);
-    expect(note).toContain("only the bounds are known: lib.ts (1 to 2 of 2)");
-  });
+  // reached and not which, and which a run counts at all, so only the bounds
+  // of the whole run's share are known. A file whose bounds hold the floor
+  // passes, named in the job summary with both, whichever way bun's whole run
+  // goes. Killed: a file in that band failed, a verdict that would move with
+  // every timings file that moves the partition; and bounds read off the
+  // largest leg's count alone, which pass the second row unnamed though the
+  // whole run fails it.
+  const unsettled: [string, "passes" | "fails", Tree, string][] = [
+    [
+      "two functions each leg reaches one of",
+      "passes",
+      {
+        "bunfig.toml": `[test]\ncoverageThreshold = { lines = 0.1, functions = 0.9 }\n${LEG_FLOOR}`,
+        "lib.ts": TWO_FUNCTIONS,
+        "a.test.ts": calling("f", "f()", "1"),
+        "b.test.ts": calling("g", "g()", "2"),
+      },
+      "| `lib.ts` | 25.00% | 100.00% |",
+    ],
+    [
+      "nested functions each leg counts differently",
+      "fails",
+      {
+        "bunfig.toml": `[test]\ncoverageThreshold = { lines = 0.1, functions = 0.5 }\n${LEG_FLOOR}`,
+        "lib.ts": NESTED_UNEVENLY,
+        "a.test.ts": calling("z", "z(0)", "5"),
+        "b.test.ts": calling("w", "w(0)", "0"),
+      },
+      "| `lib.ts` | 33.33% | 63.64% |",
+    ],
+  ];
+
+  test.each(unsettled)(
+    "%s passes named with its bounds, where bun's whole run %s",
+    async (_row, whole, tree, named) => {
+      const [unsplit, { artifacts }] = await Promise.all([unsharded(tree), legs(tree, 2)]);
+      expect(unsplit.report).toMatch(/<testsuites [^>]* failures="0"/);
+      expect(unsplit.status === 0 ? "passes" : "fails").toBe(whole);
+      const { problems, note, table } = graded(await legsIn(artifacts, 2));
+      expect(problems).toEqual([]);
+      expect(note).toContain("1 passed with a share of functions the legs cannot settle");
+      expect(table).toContain(named);
+    },
+  );
 });

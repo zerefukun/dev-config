@@ -41,11 +41,13 @@ inputs:
     default: "false"
   test-suite-evidence:
     description: >-
-      The artifact name for the junit report. A matrix that runs more than one
-      leg MUST give each its own: an artifact name may be claimed once per run,
-      the default below is a constant, and the second leg to upload fails on the
-      duplicate. Empty takes that default, so a caller can pass this straight
-      through without having to know how "unset" is spelled.
+      The artifact name for the junit report. A matrix that runs the whole
+      suite in more than one job MUST give each its own: an artifact name may be
+      claimed once per run, the default is a constant, and the second job to
+      upload fails on the duplicate. A leg, which sets shard, uploads under this
+      name followed by its shard and its run attempt, so legs share one. Empty
+      takes test-suite-evidence, so a caller can pass this straight through
+      without having to know how "unset" is spelled.
     default: ""
   shard:
     description: >-
@@ -55,9 +57,33 @@ inputs:
       the floor over every leg; docs/gates/test-suite.md has the legs.
     default: ""
 
+outputs:
+  evidence:
+    description: >-
+      The evidence name this run took, test-suite-evidence where the input is
+      empty; a leg's artifact is that name followed by
+      -shard-<i>-attempt-<run attempt>.
+    value: ${{ steps.evidence.outputs.evidence }}
+
 runs:
   using: composite
   steps:
+    # A step of its own, so the upload below has its name even when the suite's
+    # step dies before its first line. A leg's name carries its attempt because
+    # an artifact belongs to the run and an attempt of a re-run job cannot
+    # take the name the first attempt uploaded under.
+    - name: Name the evidence
+      id: evidence
+      shell: bash
+      env:
+        EVIDENCE: ${{ inputs['test-suite-evidence'] }}
+        SHARD: ${{ inputs.shard }}
+        RUN_ATTEMPT: ${{ github.run_attempt }}
+      run: |
+        evidence=${EVIDENCE:-test-suite-evidence}
+        echo "evidence=$evidence" >> "$GITHUB_OUTPUT"
+        echo "artifact=$evidence${SHARD:+-shard-${SHARD%%/*}-attempt-$RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+
     - name: Run the suite
       shell: bash
       working-directory: ${{ inputs.working-directory }}
@@ -86,9 +112,9 @@ runs:
         # here read "no package.json" as an exception on bun 1.4.0 and printed
         # the word `undefined` on 1.3.11 (probed on both), and a non-empty
         # `declared` sends the run to `bun run test` — which, with no script of
-        # that name, is `/usr/bin/test` and dies on the first flag. Both bun
-        # versions are in this fleet, so the question has to be one they answer
-        # the same way.
+        # that name, is `/usr/bin/test` and dies on the first flag. Asking
+        # `exists()` first leaves the answer to no bun version's reading of an
+        # absent file.
         declared=$(bun -e 'const f = Bun.file("package.json"); const s = (await f.exists()) ? ((await f.json()).scripts?.test ?? "") : ""; console.write(String(s));' 2>/dev/null || true)
         # --coverage here rather than `[test] coverage` in the graded repo's
         # bunfig, which is what makes the floor a CI gate instead of a tax on
@@ -97,21 +123,15 @@ runs:
 
         # A leg runs its part under a copy of bunfig.toml without the floor,
         # since bun would grade the floor over the part alone, and writes the
-        # lcov the job after the legs grades it from.
+        # lcov the job after the legs grades it from. `leg` writes that copy and
+        # the flags that select it, and marks a leg that passed below.
         leg=$RUNNER_TEMP/test-suite-shard
+        mark=/dev/null
         if [ -n "$SHARD" ]; then
-          case $declared in
-            *--config* | *" -c "* | *" -c="*)
-              echo "::error::the test script names a bun config of its own, and a shard runs under a copy of bunfig.toml without the coverage floor — move what that config sets into bunfig.toml to split the suite (docs/gates/test-suite.md)"
-              exit 1
-              ;;
-          esac
-          INPUT_WORKING_DIRECTORY=. INPUT_SHARD="$SHARD" INPUT_LEG="$leg" \
-            bun "$GITHUB_ACTION_PATH/coverage-floor.main.ts" leg
-          flags+=(--shard="$SHARD" --coverage-reporter=text --coverage-reporter=lcov --coverage-dir="$leg/coverage")
-          if [ -f "$leg/bunfig.toml" ]; then
-            flags+=(--config="$leg/bunfig.toml")
-          fi
+          INPUT_SHARD="$SHARD" INPUT_LEG="$leg" bun "$GITHUB_ACTION_PATH/coverage-floor.main.ts" leg
+          mapfile -t more < "$leg/flags"
+          flags+=("${more[@]}")
+          mark=$leg/passed
         fi
 
         # The property budget, for the run nobody is waiting on. Fifty times the
@@ -231,16 +251,12 @@ runs:
 
         # The report is what the two checks below are, so its absence is its own
         # diagnostic: a green run that wrote none is a `test` script that kept
-        # the reporter flags to itself, and every grep after this would report
-        # the missing file as the fault it was looking for.
-        # bun runs a shard that selects no test file as a green run with no
-        # report (probed, 1.4.3), which is a leg green over nothing.
-        if [ ! -f "$report" ] && [ -n "$SHARD" ]; then
-          echo "::error::shard $SHARD passed and wrote no junit report — either it selected no test file, and test-shards has to be at most the number of test files, or the package.json test script keeps the flags this step appends to itself (docs/gates/test-suite.md)"
-          exit 1
-        fi
+        # the reporter flags to itself, or a leg whose shard selected no test
+        # file, which bun runs green with no report (probed, 1.4.3 and 1.4.4);
+        # every grep after this would report the missing file as the fault it
+        # was looking for.
         [ -f "$report" ] \
-          || { echo "::error::the suite passed and wrote no junit report — this step appends --coverage and the two --reporter flags to the package.json test script, so that script has to end in a bun test its trailing arguments reach; a wrapper building an argv of its own has to pass them through (docs/gates/test-suite.md)"; exit 1; }
+          || { echo "::error::the suite passed and wrote no junit report — this step appends --coverage and the two --reporter flags to the package.json test script, so that script has to end in a bun test its trailing arguments reach, and a wrapper building an argv of its own has to pass them through; a leg${SHARD:+ ($SHARD)} also writes none when its shard selects no test file, so test-shards has to be at most the number of test files (docs/gates/test-suite.md)"; exit 1; }
 
         # Anchored on the root element: a per-file <testsuite name="…"> line
         # carries its own skipped count, and a file whose name contains
@@ -252,9 +268,7 @@ runs:
 
         # Written last, so the job grading the floor finds it only on a leg
         # that passed.
-        if [ -n "$SHARD" ]; then
-          printf '%s\n' "$SHARD" > "$leg/passed"
-        fi
+        printf '%s\n' "$SHARD" > "$mark"
 
     # The report the two checks above read, which is written into the runner and
     # deleted with it. A failing suite is exactly when the per-test detail is
@@ -265,15 +279,10 @@ runs:
       if: ${{ !cancelled() }}
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
-        name: ${{ inputs['test-suite-evidence'] || 'test-suite-evidence' }}
+        name: ${{ steps.evidence.outputs.artifact }}
         path: |
           ${{ runner.temp }}/junit.xml
           ${{ runner.temp }}/test-suite-shard
         # bun writes it before either check reads it, but a run that died on the
         # command itself never got that far.
         if-no-files-found: ignore
-        # A leg only: artifacts belong to the run rather than to an attempt, so
-        # a re-run leg uploads under the name its first attempt took. Anywhere
-        # else a name that exists is two jobs sharing one, which the refusal
-        # is what says.
-        overwrite: ${{ inputs.shard != '' }}

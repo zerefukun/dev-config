@@ -36,11 +36,15 @@ live somewhere the gate never opens.
 
 **The coverage floor is graded by what bun does with it, not by whether it is
 there.** It has to be a number above 0, or a table whose every key is one of the
-three floors bun reads — `lines`, `functions`, `statements` — each above 0. Bun
-enforces none of the other ways of writing one: a floor at or below zero, an
-empty table, and a key it does not recognise are all ignored in silence (probed,
-bun 1.4.0). An unrecognised key is refused rather than skipped for the same
-reason `0` is: it is a floor its author believes is being applied.
+three bun recognises — `lines`, `functions`, `statements` — each above 0. Bun
+grades lines and functions alone: a number floors both, and a table floors each
+at what it names and at 0.9 where it names neither, so `{ statements = 0.5 }`
+floors lines and functions at 0.9 and statements at nothing (probed, bun 1.4.3
+and 1.4.4). A floor at or below zero fails nothing, and an empty table or one
+naming only keys bun does not recognise is no floor at all. An unrecognised key
+is refused rather than skipped for the same reason `0` is: it is a floor its
+author believes is being applied. `.github/actions/_lib/coverage-threshold.ts`
+is the one reading of the field, which the test-suite floor takes too.
 
 Two keys are graded and the rest of `[test]` is the repo's own: the threshold
 above, and `coverage`, which must be **absent**. Either spelling of it is
