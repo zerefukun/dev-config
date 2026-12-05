@@ -255,6 +255,15 @@ export function isObject(value: unknown): value is ConfigObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** Whether a filesystem call failed because nothing is at the path it was given. */
+export function isAbsence(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    "code" in error &&
+    (error.code === "ENOENT" || error.code === "ENOTDIR")
+  );
+}
+
 /** What was there instead, for a diagnostic that has to say what it refused. */
 export function kindOf(value: unknown): string {
   if (value === undefined) return "absent";
