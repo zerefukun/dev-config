@@ -6,9 +6,9 @@
  * (https://code.claude.com/docs/en/memory, "Import additional files").
  */
 import { realpath, stat } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
-import type { Problem } from "../_lib/gate.ts";
+import { isAbsence, type Problem } from "../_lib/gate.ts";
 
 const CLAUDE_MD_LIMIT = 24_000;
 
@@ -38,47 +38,73 @@ function isImportPath(path: string): boolean {
  */
 const RUN = "\u0000";
 
+const COMMENT = /<!--[\s\S]*?-->/g;
+
+/** An HTML block as Claude Code loads it: its comments out, and nothing where nothing else is left. */
+function loadedHtml(raw: string): string {
+  const close = raw.lastIndexOf("-->") + 3;
+  const kept = raw.slice(0, close).replaceAll(COMMENT, "") + raw.slice(close);
+  return kept.trim() === "" ? "" : kept;
+}
+
+const bytesOf = (text: string): number => new TextEncoder().encode(text).length;
+
+interface Read {
+  /** Each `@path` the file imports, as written. */
+  readonly imports: readonly string[];
+  /** What the agent loads of the file, in bytes. */
+  readonly loaded: number;
+}
+
 /**
- * Each `@path` the file imports, as written. Code spans and code blocks are
- * skipped, as the documentation says, and so is an HTML comment, which Claude
- * Code strips before it reads the file.
+ * A file as Claude Code reads it (the 2.1.335 build). An HTML block that opens
+ * with a comment loads with its comments stripped, and any other HTML block
+ * loads whole; an inline comment loads too. No `@path` inside HTML is
+ * followed: an import is read out of what a comment-led block keeps and out of
+ * text, and code spans and code blocks are skipped.
  */
-function importsIn(text: string): string[] {
+function read(text: string): Read {
+  let stripped = 0;
   const runs = Bun.markdown
     .render(text, {
       text: (run) => `${RUN}${run}${RUN}`,
       code: () => RUN,
       codespan: () => RUN,
+      html: (children) => {
+        const raw = children.replaceAll(RUN, "");
+        if (!raw.trimStart().startsWith("<!--") || !raw.includes("-->")) return RUN;
+        const kept = loadedHtml(raw);
+        stripped += bytesOf(raw) - bytesOf(kept);
+        return `${RUN}${kept}${RUN}`;
+      },
     })
-    .replaceAll(/<!--[\s\S]*?-->/g, RUN)
+    .replaceAll(COMMENT, RUN)
     .split(RUN);
-  return runs.flatMap((run) =>
+  const imports = runs.flatMap((run) =>
     [...run.matchAll(IMPORT)].flatMap(([, written = ""]) => {
       const path = written.split("#")[0]?.replaceAll("\\ ", " ") ?? "";
       return isImportPath(path) ? [path] : [];
     }),
   );
+  return { imports, loaded: bytesOf(text) - stripped };
 }
 
-/** Where an import points, or nothing for one that leaves the repository, which CI cannot read. */
-function target(root: string, importer: string, path: string): string | undefined {
-  if (path.startsWith("~/")) return undefined;
-  const resolved = resolve(dirname(importer), path);
-  const inside = relative(root, resolved);
-  return inside.startsWith("..") || isAbsolute(inside) ? undefined : resolved;
+/** Whether a path is the root or below it; a name such as `..notes.md` is below it. */
+function isInside(root: string, path: string): boolean {
+  const inside = relative(root, path);
+  return inside !== ".." && !inside.startsWith(`..${sep}`) && !isAbsolute(inside);
 }
 
-async function isFile(path: string): Promise<boolean> {
+/** Where an import is written to point, or nothing for a home path, which is outside by its spelling. */
+function target(importer: string, path: string): string | undefined {
+  return path.startsWith("~/") ? undefined : resolve(dirname(importer), path);
+}
+
+async function realFile(path: string): Promise<string | undefined> {
   try {
-    return (await stat(path)).isFile();
+    return (await stat(path)).isFile() ? await realpath(path) : undefined;
   } catch (error) {
-    if (
-      error instanceof Error &&
-      "code" in error &&
-      (error.code === "ENOENT" || error.code === "ENOTDIR")
-    ) {
-      return false;
-    }
+    if (isAbsence(error)) return undefined;
     throw error;
   }
 }
@@ -89,38 +115,44 @@ interface Counted {
 }
 
 interface Walk {
+  /** The repository's real path, which is where a file really is judged against. */
   readonly root: string;
   readonly seen: Set<string>;
   readonly counted: Counted[];
   readonly problems: Problem[];
 }
 
+/** `path` is a real path inside the repository, read for the first time or not at all. */
 async function load(walk: Walk, path: string, hops: number): Promise<void> {
-  const key = await realpath(path);
-  if (walk.seen.has(key)) return;
-  walk.seen.add(key);
-  const bytes = await Bun.file(path).bytes();
+  if (walk.seen.has(path)) return;
+  walk.seen.add(path);
   const file = relative(walk.root, path);
-  walk.counted.push({ file, bytes: bytes.length });
+  const { imports, loaded } = read(await Bun.file(path).text());
+  walk.counted.push({ file, bytes: loaded });
   if (hops === MAX_HOPS) return;
-  for (const written of importsIn(new TextDecoder().decode(bytes))) {
-    const imported = target(walk.root, path, written);
-    if (imported === undefined) continue;
-    if (await isFile(imported)) {
-      await load(walk, imported, hops + 1);
-    } else {
+  for (const written of imports) {
+    const imported = target(path, written);
+    if (imported === undefined || !isInside(walk.root, imported)) continue;
+    const real = await realFile(imported);
+    if (real === undefined) {
       walk.problems.push({
         file,
         message: `${file} imports @${written}, and ${relative(walk.root, imported)} is not a file in the repository, so the agent loads nothing for it — fix the path, or put the mention in backticks if it is not meant as an import`,
       });
+    } else if (isInside(walk.root, real)) {
+      await load(walk, real, hops + 1);
     }
   }
 }
 
-/** The root CLAUDE.md, which the caller has found present. */
-export async function checkClaudeMdSize(root: string): Promise<Problem[]> {
-  const walk: Walk = { root, seen: new Set(), counted: [], problems: [] };
-  await load(walk, join(root, "CLAUDE.md"), 0);
+/**
+ * The root CLAUDE.md, which the caller has found present: every import inside
+ * the repository names a file, and what the agent loads is within the limit.
+ */
+export async function checkClaudeMdLoad(root: string): Promise<Problem[]> {
+  const real = await realpath(root);
+  const walk: Walk = { root: real, seen: new Set(), counted: [], problems: [] };
+  await load(walk, await realpath(join(real, "CLAUDE.md")), 0);
   const total = walk.counted.reduce((sum, { bytes }) => sum + bytes, 0);
   if (total <= CLAUDE_MD_LIMIT) return walk.problems;
   const parts =

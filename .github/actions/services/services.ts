@@ -13,6 +13,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { appendFile, chmod, mkdir, readFile, rm } from "node:fs/promises";
 import { basename, join } from "node:path";
 
+import { isAbsence } from "../_lib/gate.ts";
+
 /** The servers this action knows. */
 export type ServerName = "postgres" | "redis" | "mysql";
 
@@ -103,7 +105,7 @@ export function runs(pid: number, program: string): boolean {
     cmdline = readFileSync(`/proc/${pid}/cmdline`, "utf8");
   } catch (error) {
     // The process exited between the pid being read and its entry being opened.
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") return false;
+    if (isAbsence(error)) return false;
     throw error;
   }
   const first = cmdline.split("\0")[0]?.split(" ")[0] ?? "";

@@ -25,7 +25,7 @@ fail — it stops existing. `repo-contract` reads them and says so.
 | `CONTEXT.md` (or `CONTEXT-MAP.md`), `CLAUDE.md`, which loads 24,000 bytes or fewer with its imports                                                                      | the docs spine, which an agent carries on every turn                                                                                                         |
 | `db:migrate` exists, when `database` is anything but `none`                                                                                                              | whichever gate replays this repo's migrations replays them through it                                                                                        |
 | a job `uses:` this repo's `check.yml` at a 40-hex SHA                                                                                                                    | a tag is a name someone else can repoint                                                                                                                     |
-| `ci.yml` has a top-level `concurrency` block with `cancel-in-progress: true` and a `group` naming `github.ref` and `github.event_name` inside `${{ }}`, `ci-call` or not | a repo's runs queue on its one runner, and the event keeps a push and a nightly from cancelling each other                                                   |
+| `ci.yml` has a top-level `concurrency` block with `cancel-in-progress: true` and a `group` naming `github.ref` and `github.event_name` inside `${{ }}`, `ci-call` or not | a run a newer push replaced still holds a hosted machine, and the event keeps a push and a nightly from cancelling each other                                |
 | `lifecycle` reads `"dev"` or `"live"`, and never moves back down                                                                                                         | it is what every rule under "Going live" below reconfigures off                                                                                              |
 
 ## What decides which rules run
@@ -54,10 +54,10 @@ loudly: that repo passes this gate, reports a floor, and is graded by nothing.
 instead.
 
 **The pin is `exact`, and `saveExact` is not a spelling of it.** Bun reads the
-first and ignores the second — probed as a matched pair on both ends of the
-range this fleet runs, with `HOME` neutralised so no user bunfig decides it:
-`bun add lodash` writes `4.18.1` under `exact = true` on 1.3.11 and 1.4.0, and
-`^4.18.1` under `saveExact = true` on both, which is exactly what declaring
+first and ignores the second — probed as a matched pair on 1.3.11, 1.4.0 and
+1.4.4, the floor this contract holds a repo to, with `HOME` neutralised so no
+user bunfig decides it: `bun add lodash` writes `4.18.1` under `exact = true` on
+each, and `^4.18.1` under `saveExact = true` on each, which is exactly what declaring
 neither does. A gate asking for the second was asking for a line that pins
 nothing, and that is worse than asking for nothing — the repo carries the field,
 passes this contract, and its next `bun add` writes a range straight past the
@@ -318,16 +318,18 @@ The bytes counted are the ones Claude Code loads, following its
 [memory documentation](https://code.claude.com/docs/en/memory#import-additional-files):
 
 - **Bytes, not characters.** A file of accented or other multi-byte text counts
-  each character at its UTF-8 width. A file's bytes are counted whole, its
-  HTML comments included, although Claude Code strips a block-level one before
-  loading the file.
+  each character at its UTF-8 width.
+- **What Claude Code strips is not counted.** An HTML block that opens with a
+  comment loads with its comments stripped, as the documentation says of a
+  block-level comment, so those comments are not counted. An inline comment,
+  one inside a paragraph, loads and is counted.
 - **Imports are followed.** An `@path` outside a code span or code block imports
   that file, its path relative to the file that holds it, and an imported file
   is followed in turn, four hops deep at most. A `CLAUDE.md` that is only
   `@AGENTS.md` is counted with `AGENTS.md`. Each file is counted once, so two
   files importing each other count each once.
-- **A mention is not an import.** An `@path` in a code span, a code block or an
-  HTML comment is not followed, and neither is an `@` that follows a character
+- **A mention is not an import.** An `@path` in a code span, a code block, an
+  HTML comment of either kind or an HTML block is not followed, and neither is an `@` that follows a character
   other than whitespace, such as an email address. Put a path in backticks to
   mention it without importing it.
 - **An import that loads nothing is refused by name.** An `@path` inside the

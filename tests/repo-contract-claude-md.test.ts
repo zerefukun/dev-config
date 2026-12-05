@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { rm } from "node:fs/promises";
+import { mkdir, rm, symlink } from "node:fs/promises";
 import { join } from "node:path";
 
 import { repoContract } from "../.github/actions/repo-contract/repo-contract.ts";
@@ -81,18 +81,61 @@ describe("what an agent loads for CLAUDE.md", () => {
     ]);
   });
 
+  /** A 30,000-byte file beside the fixture's root, outside its repository, removed when the case ends. */
+  async function outsideOf(root: string): Promise<AsyncDisposable & { path: string }> {
+    const path = join(root, "..", `outside-${root.split("/").at(-1) ?? ""}.md`);
+    await Bun.write(path, sized(30_000));
+    return { path, [Symbol.asyncDispose]: async () => await rm(path, { force: true }) };
+  }
+
+  async function messages(root: string): Promise<string[]> {
+    return (await repoContract(root, DEFAULTS)).map(({ message }) => message);
+  }
+
   test("an import leaving the repository is neither counted nor refused", async () => {
-    const root = await materialise(
-      { ...CLEAN, "CLAUDE.md": "@~/claude-shared/principles.md\n@../outside-the-repo.md\n" },
-      [".env.example"],
+    const root = await materialise(CLEAN, [".env.example"]);
+    await using outside = await outsideOf(root);
+    await Bun.write(
+      join(root, "CLAUDE.md"),
+      `@~/claude-shared/principles.md\n@../${outside.path.split("/").at(-1) ?? ""}\n`,
     );
-    const outside = join(root, "..", "outside-the-repo.md");
-    await using _written = {
-      [Symbol.asyncDispose]: async () => {
-        await rm(outside, { force: true });
-      },
-    };
-    await Bun.write(outside, sized(30_000));
-    expect((await repoContract(root, DEFAULTS)).map(({ message }) => message)).toEqual([]);
+    expect(await messages(root)).toEqual([]);
+  });
+
+  test("an import is judged by where the file really is, so a link out of the repository is not counted", async () => {
+    const root = await materialise({ ...CLEAN, "CLAUDE.md": "@docs/notes.md\n" }, [".env.example"]);
+    await using outside = await outsideOf(root);
+    await mkdir(join(root, "docs"));
+    await symlink(outside.path, join(root, "docs", "notes.md"));
+    expect(await messages(root)).toEqual([]);
+  });
+
+  test("a file whose name starts with two dots is inside the repository", async () => {
+    expect(
+      await contract({ ...CLEAN, "CLAUDE.md": "@..notes.md\n", "..notes.md": sized(30_000) }),
+    ).toEqual([containing("..notes.md 30000")]);
+    expect(await contract({ ...CLEAN, "CLAUDE.md": "@..gone.md\n" })).toEqual([
+      containing("..gone.md is not a file in the repository"),
+    ]);
+  });
+
+  test.each([
+    [
+      "a block-level HTML comment is not loaded",
+      `${sized(23_990)}\n\n<!-- ${"x".repeat(1_000)} -->\n`,
+      [],
+    ],
+    [
+      "an inline HTML comment is loaded",
+      `${sized(23_990)} <!-- ${"x".repeat(20)} -->\n`,
+      [containing("loads 24021 bytes")],
+    ],
+    ["an @path in an inline HTML comment is not followed", "See <!-- @big.md --> later.\n", []],
+    ["an @path in an HTML comment block is not followed", "<!--\n@big.md\n-->\n", []],
+    ["an @path in other block HTML is not followed", "<div>\n@big.md\n</div>\n", []],
+  ])("%s", async (_, text, expected) => {
+    expect(await contract({ ...CLEAN, "CLAUDE.md": text, "big.md": sized(30_000) })).toEqual(
+      expected,
+    );
   });
 });

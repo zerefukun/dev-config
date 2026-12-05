@@ -37,6 +37,8 @@ file; read that before changing one, and write one for a new one.
   a `<name>.main.ts` over modules the suite drives, or shell, inline in
   `action.yml` or as a script beside it. A new shell action takes the script
   shape, since a file is what the suite runs and the shell-scripts gate reads.
+  `test-suite/floor/` is an action one level deeper, the sharded suite's
+  coverage floor, running its parent's `coverage-floor.main.ts`.
   An action holds more than one module when it holds more than one subject.
   What more than one action reads lives in `_lib/`, and a module moves there
   when a second action reads it, not on the argument that one might.

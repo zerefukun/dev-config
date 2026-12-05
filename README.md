@@ -2205,7 +2205,8 @@ The steps that are shell or a script rather than a `bun run` live in
 `.github/actions/` as composite actions — `secret-scan`, `repo-contract`,
 `stack-gate`, `suppression-hygiene`, `duplicate-code`, `shell-scripts`,
 `compose-lint`, `install`, `build`, `services`, `test-suite`, `mutation-lane`,
-`db-gate`, `lint-workflows` — so the workflow above and any repo that has to
+`db-gate`, `lint-workflows`, and `test-suite/floor`, the coverage floor over a
+sharded suite's legs — so the workflow above and any repo that has to
 run the same thing outside it share one copy. `install`, `build` and
 `services` are the three that are not gates. `install` and `build` are actions
 for a reason of their own: both jobs run them, so one copy serves both where a
