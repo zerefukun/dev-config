@@ -6,25 +6,31 @@ import { chmod, mkdir, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { record } from "../.github/actions/_lib/gate.ts";
+import { forbidSudo, standsIn } from "./stand-in.ts";
 import { materialise, type Tree } from "./tree.ts";
 
 export const ACTION = new URL("../.github/actions/test-suite/action.yml", import.meta.url).pathname;
 export const SEAL = join(dirname(ACTION), "ci-seal.sh");
 
+/** The step that runs the suite, found by its name. */
 export const STEP = await (async (): Promise<string> => {
   const document = Bun.YAML.parse(await Bun.file(ACTION).text());
   const steps = record(record(document)["runs"])["steps"];
-  const scripts = (Array.isArray(steps) ? steps : [])
-    .map((step) => record(step)["run"])
-    .filter((run): run is string => typeof run === "string");
-  const [script, ...rest] = scripts;
-  if (script === undefined || rest.length > 0) {
-    throw new Error(`test-suite has ${scripts.length} run steps, not one`);
+  const named = (Array.isArray(steps) ? steps : [])
+    .map((step) => record(step))
+    .filter((step) => step["name"] === "Run the suite");
+  const [script, ...rest] = named.map((step) => step["run"]);
+  if (typeof script !== "string" || rest.length > 0) {
+    throw new Error(`test-suite has ${named.length} steps named "Run the suite", not one`);
   }
   return script;
 })();
 
 export interface Run {
+  /** The fixture the step ran in, and its runner temp. */
+  readonly root: string;
+  /** What `around` handed the step's environment. */
+  readonly handed: Record<string, string>;
   readonly status: number;
   readonly output: string;
   /**
@@ -68,18 +74,22 @@ export async function stepped(
   around: (root: string) => Promise<Record<string, string>>,
 ): Promise<Run> {
   const root = await materialise(tree);
+  const handed = await around(root);
+  const env = {
+    ...process.env,
+    PATH: path,
+    GITHUB_ACTION_PATH: dirname(ACTION),
+    RUNNER_TEMP: root,
+    TEST_NETWORK: network,
+    NIGHTLY: nightly,
+    SHARD: "",
+    ...handed,
+  };
+  // Only a sealed run calls sudo, and the step seals under a blank reason.
+  if (network.trim() === "") forbidSudo(env.PATH, root);
   const proc = Bun.spawn(["bash", "-c", STEP], {
     cwd: root,
-    env: {
-      ...process.env,
-      PATH: path,
-      GITHUB_ACTION_PATH: dirname(ACTION),
-      RUNNER_TEMP: root,
-      TEST_NETWORK: network,
-      NIGHTLY: nightly,
-      SHARD: "",
-      ...(await around(root)),
-    },
+    env,
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -90,6 +100,8 @@ export async function stepped(
   const status = await proc.exited;
   const report = Bun.file(join(root, "junit.xml"));
   return {
+    root,
+    handed,
     status,
     output: out + err,
     reportUid: await ownerOf(join(root, "junit.xml")),
@@ -141,7 +153,10 @@ test("unreached", () => {
  * where sudo runs the helper. It logs each call, one argument
  * a line, refuses any call that is not the helper's documented shape, and runs
  * the command the way the helper promises to — with that PATH and TMPDIR and
- * nothing else — or fails every call when `refuse` is set.
+ * nothing else — or fails every call when `refuse` is set. A stand-in that
+ * is not the `sudo` its PATH resolves to, as where the directory it is written
+ * in is mounted noexec, fails the case before the step runs, since the real
+ * sudo would answer in its place.
  */
 export function standIn(refuse = false): (root: string) => Promise<Record<string, string>> {
   return async (root) => {
@@ -159,8 +174,10 @@ export function standIn(refuse = false): (root: string) => Promise<Record<string
     ].join("\n");
     await Bun.write(join(bin, "sudo"), script);
     await chmod(join(bin, "sudo"), 0o755);
+    const path = `${bin}:${process.env["PATH"] ?? ""}`;
+    standsIn("sudo", bin, path);
     const tmp = join(root, "own-tmp");
     await mkdir(tmp);
-    return { PATH: `${bin}:${process.env["PATH"] ?? ""}`, TMPDIR: tmp };
+    return { PATH: path, TMPDIR: tmp };
   };
 }

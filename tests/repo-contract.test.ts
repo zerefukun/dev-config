@@ -136,6 +136,7 @@ describe("repo contract", () => {
     ["a table of zeroes", "{ lines = 0, functions = 0 }"],
     ["an empty table", "{  }"],
     ["a floor bun does not read", "{ line = 0.9 }"],
+    ["a floor bun reads beside one it does not", "{ lines = 0.9, line = 0.9 }"],
   ])("a coverage floor that is %s is refused", async (_what, threshold) => {
     expect(await contract(withBunfig({ test: `coverageThreshold = ${threshold}\n` }))).toEqual([
       containing("coverageThreshold must be a floor a run can fail"),
@@ -145,6 +146,9 @@ describe("repo contract", () => {
   test.each([
     ["a number above 0", "0.75"],
     ["a table of floors above 0", "{ lines = 0.75, statements = 0.9 }"],
+    // bun floors lines and functions at 0.9 under it, graded by
+    // tests/coverage-threshold.test.ts.
+    ["statements alone", "{ statements = 0.5 }"],
   ])("a coverage floor that is %s passes", async (_what, threshold) => {
     expect(await contract(withBunfig({ test: `coverageThreshold = ${threshold}\n` }))).toEqual([]);
   });

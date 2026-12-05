@@ -3,13 +3,14 @@ description: >-
   Grades the coverage floor a repo's bunfig.toml declares once, over every leg
   of a suite the test-suite action ran as shards: each file's lines joined
   across the legs, its functions bounded by them, and the floor applied per
-  file as bun applies it. docs/gates/test-suite.md has the rule.
+  file as bun applies it; a file whose functions the bounds cannot settle is
+  named in the job summary. docs/gates/test-suite.md has the rule.
 
 inputs:
   legs:
     description: >-
-      The directory holding one downloaded artifact per leg, each with the
-      test-suite-shard directory that leg uploaded.
+      The directory holding the legs' downloaded artifacts, one per leg and
+      run attempt, each with the test-suite-shard directory it uploaded.
     required: true
   shards:
     description: How many legs the suite was split into.
@@ -24,4 +25,4 @@ runs:
         INPUT_SHARDS: ${{ inputs.shards }}
       run: |
         set -euo pipefail
-        bun "$GITHUB_ACTION_PATH/../coverage-floor.main.ts" grade
+        INPUT_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" bun "$GITHUB_ACTION_PATH/../coverage-floor.main.ts" grade

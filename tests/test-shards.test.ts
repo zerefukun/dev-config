@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
 
+import { join } from "node:path";
+
 import { type ConfigObject, isList, record } from "../.github/actions/_lib/gate.ts";
 import { JOB_NAMES, ran, scriptOf, STATIC, SUITE_JOB, TEST_JOB, textAt } from "./check-workflow.ts";
+import { scratch } from "./tree.ts";
 
 /**
  * check.yml's shape under `test-shards`: the legs, the `test` job after them,
@@ -25,7 +28,18 @@ function only(job: ConfigObject, action: string): ConfigObject {
   return step;
 }
 
-const LEG_SUITE = record(only(SUITE_JOB, "/test-suite@")["with"]);
+const LEG_STEP = only(SUITE_JOB, "/test-suite@");
+const LEG_SUITE = record(LEG_STEP["with"]);
+
+/** The counts of legs both jobs run on, read out of the `suite` job's condition. */
+const LEGS_CONDITION =
+  /^contains\(fromJSON\('(\[[\d,]*\])'\), inputs\.test-shards\) && !inputs\.mutation-lane$/u;
+
+const TEST_SUITE_ACTION = record(
+  Bun.YAML.parse(
+    await Bun.file(new URL("../.github/actions/test-suite/action.yml", import.meta.url)).text(),
+  ),
+);
 
 describe("the jobs a run with legs has", () => {
   // Invariant 7: a job that computed the matrix would be a runner billed a
@@ -36,9 +50,15 @@ describe("the jobs a run with legs has", () => {
 
   // The wrong implementations: the static job running the suite beside the
   // legs, and legs that run at 1 as well.
-  test("run the suite in the static job at 1 and in the legs above it", () => {
+  // And neither the legs nor the test job on a count the static job refuses:
+  // a fraction, one above 16, or legs beside the mutation lane. Killed: a
+  // condition of `> 1`, which starts the legs on 2.5 and 17.
+  test("run the suite in the static job at 1 and in the legs from 2 to 16", () => {
     expect(only(STATIC, "/test-suite@")["if"]).toBe("inputs.test-shards == 1");
-    expect(SUITE_JOB["if"]).toBe("inputs.test-shards > 1");
+    const condition = /^\$\{\{ (.*) \}\}$/u.exec(textAt(SUITE_JOB, "if"))?.[1] ?? "";
+    const counts: unknown = JSON.parse(LEGS_CONDITION.exec(condition)?.[1] ?? "null");
+    expect(counts).toEqual(Array.from({ length: 15 }, (_, at) => at + 2));
+    expect(TEST_JOB["if"]).toBe(`\${{ !cancelled() && ${condition} }}`);
   });
 
   // Row n of the table is the legs of a run split n ways. The wrong
@@ -81,37 +101,60 @@ describe("the jobs a run with legs has", () => {
 });
 
 describe("each leg's artifact", () => {
-  // Invariant 4: an artifact name may be claimed once per run, so a constant
-  // fails the second leg to upload, and the test job's pattern has to match
-  // every leg's name and nothing the static job uploads.
-  test("is named for its shard, and the test job downloads exactly those", () => {
-    const prefix = "inputs['test-suite-evidence'] || 'test-suite-evidence'";
-    expect(LEG_SUITE["test-suite-evidence"]).toBe(
-      `\${{ format('{0}-shard-{1}', ${prefix}, matrix.shard) }}`,
+  /** The test-suite step that names the evidence. */
+  const NAMING = stepsOf(record(TEST_SUITE_ACTION["runs"])).find(
+    (step) => step["id"] === "evidence",
+  );
+
+  async function named(environment: Record<string, string>): Promise<Record<string, string>> {
+    const outputs = join(await scratch(), "outputs");
+    const { status } = await ran(scriptOf(NAMING), {}, { ...environment, GITHUB_OUTPUT: outputs });
+    expect(status).toBe(0);
+    return Object.fromEntries(
+      (await Bun.file(outputs).text())
+        .trim()
+        .split("\n")
+        .map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]),
     );
+  }
+
+  // Invariant 4: an artifact name may be claimed once per run, by any
+  // attempt, so a constant fails the second leg to upload and a name without
+  // the attempt fails a re-run leg's upload. Killed: either name, and a test
+  // job whose pattern is spelled from the input rather than the name the
+  // legs took.
+  test("is named for its shard and attempt, and the test job downloads exactly those", async () => {
+    expect(await named({ EVIDENCE: "", SHARD: "3/4", RUN_ATTEMPT: "2" })).toEqual({
+      evidence: "test-suite-evidence",
+      artifact: "test-suite-evidence-shard-3-attempt-2",
+    });
+    expect(await named({ EVIDENCE: "unit", SHARD: "", RUN_ATTEMPT: "1" })).toEqual({
+      evidence: "unit",
+      artifact: "unit",
+    });
+    expect(LEG_SUITE["test-suite-evidence"]).toBe("${{ inputs['test-suite-evidence'] }}");
+    expect(SUITE_JOB["outputs"]).toEqual({
+      evidence: `\${{ steps.${textAt(LEG_STEP, "id")}.outputs.evidence }}`,
+    });
     const download = record(only(TEST_JOB, "actions/download-artifact@")["with"]);
-    expect(download["pattern"]).toBe(`\${{ format('{0}-shard-*', ${prefix}) }}`);
+    expect(download["pattern"]).toBe("${{ format('{0}-shard-*', needs.suite.outputs.evidence) }}");
     expect(record(only(TEST_JOB, "/test-suite/floor@")["with"])).toEqual({
       legs: download["path"],
       shards: "${{ inputs.test-shards }}",
     });
   });
-});
 
-// A re-run leg uploads under the name its first attempt took, and only a leg
-// may replace it. Killed: `overwrite: true` for every caller, which lets an
-// unsharded matrix whose legs share a name lose one leg's report in silence
-// where upload-artifact would have refused the second.
-test("the test-suite action replaces an artifact only for a shard", async () => {
-  const action = record(
-    Bun.YAML.parse(
-      await Bun.file(new URL("../.github/actions/test-suite/action.yml", import.meta.url)).text(),
-    ),
-  );
-  const upload = stepsOf(record(action["runs"])).find((step) =>
-    textAt(step, "uses").startsWith("actions/upload-artifact@"),
-  );
-  expect(record(upload?.["with"])["overwrite"]).toBe("${{ inputs.shard != '' }}");
+  // Killed: `overwrite`, which lets a matrix whose jobs share a name lose one
+  // job's report in silence where upload-artifact would have refused it.
+  test("is uploaded under that name, never over another", () => {
+    const upload = record(
+      stepsOf(record(TEST_SUITE_ACTION["runs"])).find((step) =>
+        textAt(step, "uses").startsWith("actions/upload-artifact@"),
+      )?.["with"],
+    );
+    expect(upload["name"]).toBe("${{ steps.evidence.outputs.artifact }}");
+    expect(upload["overwrite"]).toBeUndefined();
+  });
 });
 
 describe("the test job", () => {
@@ -119,17 +162,24 @@ describe("the test job", () => {
   // and a branch rule reads a skipped check as passing.
   test("needs every leg, and runs whatever they ended in", () => {
     expect(TEST_JOB["needs"]).toBe("suite");
-    expect(TEST_JOB["if"]).toBe("${{ !cancelled() && inputs.test-shards > 1 }}");
+    expect(textAt(TEST_JOB, "if")).toStartWith("${{ !cancelled() && ");
   });
 
   /** The step that reads the legs' result, found by what it reads. */
   const RESULT = (() => {
-    const [step] = stepsOf(TEST_JOB);
-    return step ?? {};
+    const reading = stepsOf(TEST_JOB).filter(
+      (step) => record(step["env"])["LEGS"] === "${{ needs.suite.result }}",
+    );
+    const [step, ...rest] = reading;
+    if (step === undefined || rest.length > 0) {
+      throw new Error(`${reading.length} steps read the legs' result, not one`);
+    }
+    return step;
   })();
+  const [FIRST] = stepsOf(TEST_JOB);
 
   test("reads the legs' result first, before anything it would grade", () => {
-    expect(record(RESULT["env"])["LEGS"]).toBe("${{ needs.suite.result }}");
+    expect(FIRST).toBe(RESULT);
   });
 
   // Invariant 3: a failed, cancelled or skipped set of legs fails the job. The

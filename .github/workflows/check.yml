@@ -217,9 +217,10 @@ on:
         default: ""
       test-suite-evidence:
         description: >-
-          The artifact name for the junit report. A matrix that runs more than one leg
-          must give each its own or the run fails on the duplicate. Empty takes
-          test-suite's own name, which is where that default lives.
+          The artifact name for the junit report. A matrix calling this workflow more
+          than once must give each call its own or the run fails on the duplicate;
+          the legs of one call name their own. Empty takes test-suite's own name,
+          which is where that default lives.
         type: string
         default: ""
       test-shards:
@@ -588,9 +589,13 @@ jobs:
 
   # The suite as legs, each a runner of its own running bun's --shard of it.
   suite:
-    if: inputs.test-shards > 1
+    # The values the static job accepts as legs and no other, so a refused
+    # test-shards starts no runner: 2.5 and 17 are above 1 too.
+    if: ${{ contains(fromJSON('[2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]'), inputs.test-shards) && !inputs.mutation-lane }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.nightly && 60 || 15 }}
+    outputs:
+      evidence: ${{ steps.suite.outputs.evidence }}
     strategy:
       # Every leg runs to its end, so one run names every failing test.
       fail-fast: false
@@ -621,11 +626,12 @@ jobs:
         with:
           cache: ${{ inputs['build-cache'] }}
 
-      - uses: zerefukun/dev-config/.github/actions/test-suite@b03e26176ddc695c032c60c9f4be57d057ac55a3 # v0.79.2
+      - id: suite
+        uses: zerefukun/dev-config/.github/actions/test-suite@b03e26176ddc695c032c60c9f4be57d057ac55a3 # v0.79.2
         with:
           nightly: ${{ inputs.nightly }}
           test-network: ${{ inputs['test-network'] }}
-          test-suite-evidence: ${{ format('{0}-shard-{1}', inputs['test-suite-evidence'] || 'test-suite-evidence', matrix.shard) }}
+          test-suite-evidence: ${{ inputs['test-suite-evidence'] }}
           shard: ${{ format('{0}/{1}', matrix.shard, inputs.test-shards) }}
 
   # The suite's one check name when it runs as legs: a branch rule cannot name
@@ -634,7 +640,7 @@ jobs:
     needs: suite
     # Run whatever the legs ended in, so a failed leg fails this job rather
     # than skipping it, which a branch rule reads as passing.
-    if: ${{ !cancelled() && inputs.test-shards > 1 }}
+    if: ${{ !cancelled() && contains(fromJSON('[2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]'), inputs.test-shards) && !inputs.mutation-lane }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
 
@@ -645,15 +651,16 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$LEGS" != success ]; then
-            echo "::error::the suite's legs ended $LEGS — the failing tests are in the legs' logs and junit reports; re-run the failed jobs once they are fixed, and this job grades again"
+            echo "::error::the suite's legs ended $LEGS — the failing tests are in the legs' logs and junit reports; a fix is a new commit and a new run, and re-running the failed jobs helps only a leg the runner failed rather than a test"
             exit 1
           fi
 
-      # Every leg's coverage, from this attempt or the one before it: a re-run
-      # of failed jobs runs only the failed legs and this job.
+      # Every attempt's legs: a re-run of failed jobs runs only the failed legs
+      # and this job, so a leg that passed before is in an earlier attempt's
+      # artifact, and the floor takes each shard's latest.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: ${{ format('{0}-shard-*', inputs['test-suite-evidence'] || 'test-suite-evidence') }}
+          pattern: ${{ format('{0}-shard-*', needs.suite.outputs.evidence) }}
           path: ${{ runner.temp }}/legs
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
