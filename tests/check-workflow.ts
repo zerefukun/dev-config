@@ -1,5 +1,5 @@
 /**
- * check.yml as its suites read it: the parsed workflow, the two jobs and the
+ * check.yml as its suites read it: the parsed workflow, its jobs and the
  * inputs it declares, and a way to run one of its shell steps in a fixture
  * repository.
  */
@@ -13,6 +13,15 @@ const DOCUMENT = record(Bun.YAML.parse(await Bun.file(CHECK).text()));
 export const STATIC = record(record(DOCUMENT["jobs"])["static"]);
 
 export const DATABASE_JOB = record(record(DOCUMENT["jobs"])["database"]);
+
+/** The suite's legs, under `test-shards` above 1. */
+export const SUITE_JOB = record(record(DOCUMENT["jobs"])["suite"]);
+
+/** The job after the legs, whose name is the suite's check. */
+export const TEST_JOB = record(record(DOCUMENT["jobs"])["test"]);
+
+/** Every job's id, in the order the workflow declares them. */
+export const JOB_NAMES = Object.keys(record(DOCUMENT["jobs"]));
 
 /** What a caller may pass, as this workflow declares it. */
 export const INPUTS = record(record(record(DOCUMENT["on"])["workflow_call"])["inputs"]);

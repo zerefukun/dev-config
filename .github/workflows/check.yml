@@ -222,6 +222,16 @@ on:
           test-suite's own name, which is where that default lives.
         type: string
         default: ""
+      test-shards:
+        description: >-
+          How many legs the unit suite runs as, at once: a whole number from 1 to
+          16. 1 runs it in the static job. Above 1, the static job runs everything
+          else, a `suite` job runs that many legs of bun's --shard, and a `test`
+          job after them fails unless every leg passed and grades the coverage
+          floor once over all of them. For a suite that cannot finish inside the
+          static job's time limit.
+        type: number
+        default: 1
       fuzz-seed:
         description: >-
           The seed the fuzzer generates from: paste the number a failing run printed
@@ -374,6 +384,7 @@ jobs:
           BUILD: ${{ inputs.build }}
           BUILD_CACHE: ${{ inputs['build-cache'] }}
           AFFECTED: ${{ inputs.affected }}
+          TEST_SHARDS: ${{ inputs['test-shards'] }}
         run: |
           set -euo pipefail
           wrong=0
@@ -462,6 +473,12 @@ jobs:
           if [ "$BUILD" != true ] && [ -n "$BUILD_CACHE" ]; then
             refuse "build-cache needs build: true; the paths it names are kept around the build that input runs"
           fi
+          # Sixteen, as the most legs the matrix below has a row for.
+          if [[ ! $TEST_SHARDS =~ ^[0-9]+$ ]] || ((TEST_SHARDS < 1 || TEST_SHARDS > 16)); then
+            refuse "test-shards reads \"$TEST_SHARDS\" — it takes a whole number from 1 to 16: 1 runs the suite in the static job, and more splits it into that many legs"
+          elif [ "$MUTATION_LANE" = true ] && ((TEST_SHARDS > 1)); then
+            refuse "mutation-lane: true needs test-shards: 1 — the lane grades the suite in the job that runs it, and with legs no job runs the whole suite; run the lane in a workflow whose suite fits one job"
+          fi
           if [ "$AFFECTED" = true ] && [ ! -f turbo.json ]; then
             refuse "affected: true needs a turbo.json at the repository root — --affected is turbo's flag, and without turbo it is an argument this repo's build and typecheck scripts would be handed and refuse"
           fi
@@ -539,7 +556,8 @@ jobs:
           bun run typecheck ${TURBO_AFFECTED:-}
       - run: bun run knip
 
-      - uses: zerefukun/dev-config/.github/actions/test-suite@b03e26176ddc695c032c60c9f4be57d057ac55a3 # v0.79.2
+      - if: inputs.test-shards == 1
+        uses: zerefukun/dev-config/.github/actions/test-suite@b03e26176ddc695c032c60c9f4be57d057ac55a3 # v0.79.2
         with:
           nightly: ${{ inputs.nightly }}
           test-network: ${{ inputs['test-network'] }}
@@ -567,6 +585,87 @@ jobs:
           mutation-floor: ${{ inputs['mutation-floor'] }}
           mutation-tests: ${{ inputs['mutation-tests'] }}
           mutation-case-timeout: ${{ inputs['mutation-case-timeout'] }}
+
+  # The suite as legs, each a runner of its own running bun's --shard of it.
+  suite:
+    if: inputs.test-shards > 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ inputs.nightly && 60 || 15 }}
+    strategy:
+      # Every leg runs to its end, so one run names every failing test.
+      fail-fast: false
+      # 1 to n, read out of a table by n: an expression has no range, and a
+      # job that computed the list would be a runner billed a minute for it.
+      matrix:
+        shard: ${{ fromJSON('[[],[1],[1,2],[1,2,3],[1,2,3,4],[1,2,3,4,5],[1,2,3,4,5,6],[1,2,3,4,5,6,7],[1,2,3,4,5,6,7,8],[1,2,3,4,5,6,7,8,9],[1,2,3,4,5,6,7,8,9,10],[1,2,3,4,5,6,7,8,9,10,11],[1,2,3,4,5,6,7,8,9,10,11,12],[1,2,3,4,5,6,7,8,9,10,11,12,13],[1,2,3,4,5,6,7,8,9,10,11,12,13,14],[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15],[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]]')[inputs.test-shards] }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The static job's checkout, so the suite reads the tree it reads there.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - uses: zerefukun/dev-config/.github/actions/install@b03e26176ddc695c032c60c9f4be57d057ac55a3 # v0.79.2
+        with:
+          git-ssh-key: ${{ secrets['git-ssh-key'] }}
+
+      - if: inputs.build
+        uses: zerefukun/dev-config/.github/actions/build@b03e26176ddc695c032c60c9f4be57d057ac55a3 # v0.79.2
+        with:
+          cache: ${{ inputs['build-cache'] }}
+
+      - uses: zerefukun/dev-config/.github/actions/test-suite@b03e26176ddc695c032c60c9f4be57d057ac55a3 # v0.79.2
+        with:
+          nightly: ${{ inputs.nightly }}
+          test-network: ${{ inputs['test-network'] }}
+          test-suite-evidence: ${{ format('{0}-shard-{1}', inputs['test-suite-evidence'] || 'test-suite-evidence', matrix.shard) }}
+          shard: ${{ format('{0}/{1}', matrix.shard, inputs.test-shards) }}
+
+  # The suite's one check name when it runs as legs: a branch rule cannot name
+  # a leg, whose name carries its number.
+  test:
+    needs: suite
+    # Run whatever the legs ended in, so a failed leg fails this job rather
+    # than skipping it, which a branch rule reads as passing.
+    if: ${{ !cancelled() && inputs.test-shards > 1 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Every leg passed
+        env:
+          LEGS: ${{ needs.suite.result }}
+        run: |
+          set -euo pipefail
+          if [ "$LEGS" != success ]; then
+            echo "::error::the suite's legs ended $LEGS — the failing tests are in the legs' logs and junit reports; re-run the failed jobs once they are fixed, and this job grades again"
+            exit 1
+          fi
+
+      # Every leg's coverage, from this attempt or the one before it: a re-run
+      # of failed jobs runs only the failed legs and this job.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ${{ format('{0}-shard-*', inputs['test-suite-evidence'] || 'test-suite-evidence') }}
+          path: ${{ runner.temp }}/legs
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - uses: zerefukun/dev-config/.github/actions/test-suite/floor@b03e26176ddc695c032c60c9f4be57d057ac55a3 # v0.79.2
+        with:
+          legs: ${{ runner.temp }}/legs
+          shards: ${{ inputs.test-shards }}
 
   database:
     if: inputs.database == 'postgres'

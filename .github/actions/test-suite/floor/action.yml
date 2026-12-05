@@ -1,0 +1,27 @@
+name: Coverage floor over the legs
+description: >-
+  Grades the coverage floor a repo's bunfig.toml declares once, over every leg
+  of a suite the test-suite action ran as shards: each file's lines joined
+  across the legs, its functions bounded by them, and the floor applied per
+  file as bun applies it. docs/gates/test-suite.md has the rule.
+
+inputs:
+  legs:
+    description: >-
+      The directory holding one downloaded artifact per leg, each with the
+      test-suite-shard directory that leg uploaded.
+    required: true
+  shards:
+    description: How many legs the suite was split into.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        INPUT_LEGS: ${{ inputs.legs }}
+        INPUT_SHARDS: ${{ inputs.shards }}
+      run: |
+        set -euo pipefail
+        bun "$GITHUB_ACTION_PATH/../coverage-floor.main.ts" grade

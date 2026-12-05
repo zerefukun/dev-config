@@ -47,6 +47,13 @@ inputs:
       duplicate. Empty takes that default, so a caller can pass this straight
       through without having to know how "unset" is spelled.
     default: ""
+  shard:
+    description: >-
+      Which part of the suite this run is, as i/n: bun's --shard, appended
+      like the flags above. Empty runs the whole suite. A leg leaves the
+      repo's coverage floor off and keeps its coverage for the job that grades
+      the floor over every leg; docs/gates/test-suite.md has the legs.
+    default: ""
 
 runs:
   using: composite
@@ -57,6 +64,7 @@ runs:
       env:
         TEST_NETWORK: ${{ inputs['test-network'] }}
         NIGHTLY: ${{ inputs.nightly }}
+        SHARD: ${{ inputs.shard }}
       run: |
         set -euo pipefail
         report=$RUNNER_TEMP/junit.xml
@@ -86,6 +94,25 @@ runs:
         # bunfig, which is what makes the floor a CI gate instead of a tax on
         # every run its author makes: docs/gates/test-suite.md.
         flags=(--coverage --reporter=junit --reporter-outfile="$report")
+
+        # A leg runs its part under a copy of bunfig.toml without the floor,
+        # since bun would grade the floor over the part alone, and writes the
+        # lcov the job after the legs grades it from.
+        leg=$RUNNER_TEMP/test-suite-shard
+        if [ -n "$SHARD" ]; then
+          case $declared in
+            *--config* | *" -c "* | *" -c="*)
+              echo "::error::the test script names a bun config of its own, and a shard runs under a copy of bunfig.toml without the coverage floor — move what that config sets into bunfig.toml to split the suite (docs/gates/test-suite.md)"
+              exit 1
+              ;;
+          esac
+          INPUT_WORKING_DIRECTORY=. INPUT_SHARD="$SHARD" INPUT_LEG="$leg" \
+            bun "$GITHUB_ACTION_PATH/coverage-floor.main.ts" leg
+          flags+=(--shard="$SHARD" --coverage-reporter=text --coverage-reporter=lcov --coverage-dir="$leg/coverage")
+          if [ -f "$leg/bunfig.toml" ]; then
+            flags+=(--config="$leg/bunfig.toml")
+          fi
+        fi
 
         # The property budget, for the run nobody is waiting on. Fifty times the
         # runs each property asked for, and two minutes as the most any one of
@@ -206,6 +233,12 @@ runs:
         # diagnostic: a green run that wrote none is a `test` script that kept
         # the reporter flags to itself, and every grep after this would report
         # the missing file as the fault it was looking for.
+        # bun runs a shard that selects no test file as a green run with no
+        # report (probed, 1.4.3), which is a leg green over nothing.
+        if [ ! -f "$report" ] && [ -n "$SHARD" ]; then
+          echo "::error::shard $SHARD passed and wrote no junit report — either it selected no test file, and test-shards has to be at most the number of test files, or the package.json test script keeps the flags this step appends to itself (docs/gates/test-suite.md)"
+          exit 1
+        fi
         [ -f "$report" ] \
           || { echo "::error::the suite passed and wrote no junit report — this step appends --coverage and the two --reporter flags to the package.json test script, so that script has to end in a bun test its trailing arguments reach; a wrapper building an argv of its own has to pass them through (docs/gates/test-suite.md)"; exit 1; }
 
@@ -217,6 +250,12 @@ runs:
         ! grep -o '<testcase name="[^"]*"[^>]*assertions="0"' "$report" \
           || { echo "::error::the tests listed above asserted nothing — assert with expect, properties included; an assertion-free pass is indistinguishable from a test that never ran"; exit 1; }
 
+        # Written last, so the job grading the floor finds it only on a leg
+        # that passed.
+        if [ -n "$SHARD" ]; then
+          printf '%s\n' "$SHARD" > "$leg/passed"
+        fi
+
     # The report the two checks above read, which is written into the runner and
     # deleted with it. A failing suite is exactly when the per-test detail is
     # worth having — which case skipped, what the timings were, the failure
@@ -227,7 +266,13 @@ runs:
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         name: ${{ inputs['test-suite-evidence'] || 'test-suite-evidence' }}
-        path: ${{ runner.temp }}/junit.xml
+        path: |
+          ${{ runner.temp }}/junit.xml
+          ${{ runner.temp }}/test-suite-shard
         # bun writes it before either check reads it, but a run that died on the
         # command itself never got that far.
         if-no-files-found: ignore
+        # Artifacts belong to the run rather than to an attempt, so a re-run of
+        # a failed job uploads under a name its first attempt took, and
+        # upload-artifact refuses a name that exists unless told to replace it.
+        overwrite: true

@@ -237,6 +237,69 @@ passed, because the argv is the same and the run is honestly green. The repo
 declares the floor; this step is what applies it; the key is how a repo would
 take that decision back, in either direction.
 
+## The suite as legs
+
+A suite that cannot finish inside the static job's time limit runs as legs.
+`check.yml`'s `test-shards` input, a whole number from 1 to 16, is how many. At
+1, the default, the suite runs in the static job. Above 1, the static job runs
+everything else, and the `suite` job runs that many legs at once, each on a
+runner of its own. A leg makes the static job's checkout, install and build,
+then runs this step with `shard` set to its `i/n`, under the static job's time
+limit. A failing leg does not cancel the others, so one run names every
+failing test.
+
+The step appends `--shard=i/n`, bun's own flag, to the suite command the way it
+appends the coverage and reporter flags, so the `test` script decides the rest:
+`--parallel`, `--timings` and anything else it passes to `bun test`. bun splits
+the test files among the legs, so each file runs in exactly one. Each leg is
+held to everything a whole run is held to: the seal, a junit report, no skipped
+test and no assertion-free one. A leg whose shard selects no test file passes
+with no report under bun, so the step refuses it by name: `test-shards` has to
+be at most the number of test files. A `test` script that names a bun config of
+its own (`--config`, `-c`) is refused as well, for the reason below.
+
+The `test` job runs after the legs, whatever they ended in, and is the suite's
+one check name for a branch rule, since a leg's name carries its number. It
+fails unless every leg succeeded, and then grades the coverage floor.
+
+### The floor over the legs
+
+bun applies `coverageThreshold` to each file of the run it makes, so a leg run
+under the repo's bunfig fails on any file its part of the suite leaves under the
+floor, which is most files a test elsewhere covers. bun has no flag that leaves
+a declared floor off. A leg therefore runs under `--config` pointing at a copy
+of the working directory's `bunfig.toml` with `coverageThreshold` taken out and
+every other key kept, and its verdict is still its exit status. Leaving the
+floor off any other way changes the run: an empty config drops the repo's
+`preload`, `pathIgnorePatterns` and coverage ignores.
+
+Each leg writes its coverage as lcov, and a leg that passed uploads it with the
+floor it left off and a mark naming its shard, in the artifact
+`<test-suite-evidence>-shard-<i>`. The `test` job downloads every one, refuses
+a run missing a shard's mark, and applies the floor per file, by bun's rule: a
+file fails where the share of its lines, or of its functions, the suite reached
+is under the floor; a file with no lines or no functions is not under it; a
+number is the floor for both; a table that names one takes 0.9 for the other;
+an empty table is no floor (probed, bun 1.4.3). Each failing file is named with
+its share and the lines the legs left unreached.
+
+Lines are joined exactly: each leg lists every instrumented line of a file it
+loaded, and a line counts as reached where any leg reached it. Functions cannot
+be joined that way, because bun's lcov carries how many functions a run reached
+and not which. The most any one leg reached is the least the suite reached, and
+the sum over the legs, at most the file's count, is the most. A file whose floor
+falls between the two cannot be settled from the legs, and it fails by name
+rather than passing over a share nobody measured. A test file that runs in one
+leg and reaches the floor for that file settles it.
+
+### Re-running failed legs
+
+GitHub's "re-run failed jobs" runs the failed legs again and the `test` job,
+which depends on them; a leg that passed keeps its result. Artifacts belong to
+the run, so the `test` job finds the coverage of legs that passed on an earlier
+attempt beside the new ones, and a re-run leg replaces its own artifact. A leg
+reads nothing of another leg's.
+
 ## The run the report proves happened
 
 `bun test` writes a junit report, and three facts are read back off it:
@@ -254,7 +317,9 @@ take that decision back, in either direction.
   indistinguishable from a test that never ran.
 
 The report is uploaded whatever happened to the run, because a failing suite is
-exactly when the per-test detail is worth having.
+exactly when the per-test detail is worth having. A run as a leg uploads its
+`test-suite-shard` directory beside it: the config it ran under, its coverage,
+the floor it left off and, once it passed, its mark.
 
 ## Cancellation
 

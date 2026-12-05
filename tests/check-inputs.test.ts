@@ -2,7 +2,16 @@ import { describe, expect, test } from "bun:test";
 
 import { type ConfigObject, isList, record } from "../.github/actions/_lib/gate.ts";
 import { TYPECHECK_LANE } from "../.github/actions/repo-contract/typecheck.ts";
-import { DATABASE_JOB, INPUTS, ran, scriptOf, STATIC, textAt } from "./check-workflow.ts";
+import {
+  DATABASE_JOB,
+  INPUTS,
+  ran,
+  scriptOf,
+  STATIC,
+  SUITE_JOB,
+  TEST_JOB,
+  textAt,
+} from "./check-workflow.ts";
 import type { Tree } from "./tree.ts";
 
 /**
@@ -77,6 +86,7 @@ const NOTHING_SET = {
   BUILD: "false",
   BUILD_CACHE: "",
   AFFECTED: "false",
+  TEST_SHARDS: "1",
 };
 
 /** The rows of README's input table, by the input each names. */
@@ -355,6 +365,42 @@ describe("what a caller may pass, and what the jobs do with it", () => {
     },
   );
 
+  // Wrong implementations: a range that lets 0 or 17 through, which the
+  // legs' matrix has no row for, and a test that reads 2.5 as a number.
+  test.each(["0", "17", "2.5", "-1", "two", ""])(
+    "a test-shards of %j is refused",
+    async (value) => {
+      const { status, output } = await ran(VALIDATION, MONOREPO, {
+        ...NOTHING_SET,
+        TEST_SHARDS: value,
+      });
+      expect(output).toContain(`::error::test-shards reads "${value}"`);
+      expect(status).not.toBe(0);
+    },
+  );
+
+  test.each(["1", "2", "16"])("a test-shards of %j passes", async (value) => {
+    expect(await ran(VALIDATION, MONOREPO, { ...NOTHING_SET, TEST_SHARDS: value })).toMatchObject({
+      status: 0,
+    });
+  });
+
+  // The lane grades the suite in the job that ran it whole, which a run with
+  // legs has none of.
+  test("the mutation lane beside legs is refused, and passes beside one job", async () => {
+    const legs = await ran(VALIDATION, MONOREPO, {
+      ...NOTHING_SET,
+      MUTATION_LANE: "true",
+      TEST_SHARDS: "2",
+    });
+    expect(legs.output).toContain("::error::mutation-lane: true needs test-shards: 1");
+    expect(legs.status).not.toBe(0);
+
+    expect(
+      await ran(VALIDATION, MONOREPO, { ...NOTHING_SET, MUTATION_LANE: "true", TEST_SHARDS: "1" }),
+    ).toMatchObject({ status: 0 });
+  });
+
   // The clean tree for both: each input beside the one it rides on, with the
   // job that runs them asked for.
   test("each of them beside the input it rides on passes", async () => {
@@ -375,7 +421,7 @@ describe("what a caller may pass, and what the jobs do with it", () => {
 
 describe("what the build steps are handed", () => {
   /** Every step, in either job, that runs the build action, found by what it calls. */
-  const BUILDS = [STATIC, DATABASE_JOB]
+  const BUILDS = [STATIC, SUITE_JOB, DATABASE_JOB]
     .flatMap((job) => (isList(job["steps"]) ? [...job["steps"]] : []))
     .map((step) => record(step))
     .filter((step) =>
@@ -386,8 +432,8 @@ describe("what the build steps are handed", () => {
   // expression nothing here evaluates. The wrong implementations are a job
   // whose build step never names the cache, which builds cold forever with
   // every case of the action green, and one that builds when nobody asked.
-  test("both jobs build through the action, on the caller's word, with the caller's paths", () => {
-    expect(BUILDS).toHaveLength(2);
+  test("every job that builds does it through the action, on the caller's word, with the caller's paths", () => {
+    expect(BUILDS).toHaveLength(3);
     for (const step of BUILDS) {
       expect(step["if"]).toBe("inputs.build");
       expect(record(step["with"])).toEqual({ cache: "${{ inputs['build-cache'] }}" });
@@ -421,7 +467,7 @@ describe("the typecheck lane the repo contract reads", () => {
 // about what the action does with it.
 describe("what check.yml hands this repo's actions", () => {
   const PINNED = /^zerefukun\/dev-config\/(\.github\/actions\/[^@]+)@([0-9a-f]{40})$/u;
-  const steps = [STATIC, DATABASE_JOB].flatMap((job) =>
+  const steps = [STATIC, SUITE_JOB, TEST_JOB, DATABASE_JOB].flatMap((job) =>
     isList(job["steps"]) ? job["steps"].map((step) => record(step)) : [],
   );
   const handed = steps.flatMap((step) => {
@@ -436,6 +482,7 @@ describe("what check.yml hands this repo's actions", () => {
     const actions = handed.map(({ action }) => action);
     expect(actions).toContain(".github/actions/mutation-lane");
     expect(actions).toContain(".github/actions/db-gate");
+    expect(actions).toContain(".github/actions/test-suite/floor");
   });
 
   test.each(handed.map((step) => [`${step.action}@${step.commit.slice(0, 7)}`, step] as const))(
