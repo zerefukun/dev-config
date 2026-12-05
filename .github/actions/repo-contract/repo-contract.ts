@@ -23,6 +23,7 @@ import {
   CI_WORKFLOW,
   type DatabaseGates,
 } from "./ci-workflow.ts";
+import { checkClaudeMdSize } from "./claude-md.ts";
 import { checkOffReasons } from "./lint-switch-offs.ts";
 import { checkLifecycle, checkLive, lifecycleAtBase, ownsDatabase } from "./live.ts";
 import { checkRequestTiming } from "./request-timing.ts";
@@ -491,7 +492,9 @@ async function checkDocs(root: string): Promise<Problem[]> {
       message: "the domain glossary is missing (CONTEXT.md or CONTEXT-MAP.md)",
     });
   }
-  if (!(await Bun.file(`${root}/CLAUDE.md`).exists())) {
+  if (await Bun.file(`${root}/CLAUDE.md`).exists()) {
+    problems.push(...(await checkClaudeMdSize(root)));
+  } else {
     problems.push({ file: "CLAUDE.md", message: "CLAUDE.md is missing" });
   }
   return problems;

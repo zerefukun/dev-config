@@ -1,3 +1,10 @@
+/**
+ * The count budget's ceiling rule: the ceilings file's shape, its seal, and the
+ * one function both the check and the `COUNT_BUDGET=write` run decide by. The
+ * build bundles it into `dist/count-budget.js`; it is a module of its own so
+ * `tests/count-ceilings.test.ts` can search it with properties rather than
+ * browser runs.
+ */
 import { createHash } from "node:crypto";
 
 export const COUNTS = [

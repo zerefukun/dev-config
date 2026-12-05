@@ -10,6 +10,11 @@ switched on with the `duplicate-code` input.
 ::error file=src/discounts.ts,line=2::move the 15 normalised lines src/discounts.ts:2-16 shares with src/prices.ts:3-17 into one place both call, or keep the copy with `// duplicate-code-allow -- <reason>` on line 2 or the line above it
 ```
 
+The gate is written here rather than run as jscpd for the reason the route
+fuzzer carries its own PRNG: an action runs from a checkout with no install,
+and a tool fetched from npm at run time is pinned by a version string with no
+checksum.
+
 ## What a clone is
 
 A run of at least **twelve normalised lines** in a file this branch changed, at

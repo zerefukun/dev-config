@@ -23,7 +23,12 @@ jobs:
   check:
     runs-on: ubuntu-24.04
     # The suite's measured time plus one case hung to its bound, so that case is
-    # named before the job is cancelled: CLAUDE.md's Commands has the numbers.
+    # named before the job is cancelled. The green run of 2026-11-23
+    # (45216934019) took 13m17s, its suite step 12m24s; one case hung to the
+    # `test` script's 120s bound makes 15m17s. A hang in the 300s hooks
+    # (invariant sweep, Next.js fixture) still ends inside the job; one in
+    # count-budget's 600s hook, or in interleaving's 600s case, can run past
+    # it, and the job is then cancelled with nothing named.
     timeout-minutes: 20
 
     steps:
