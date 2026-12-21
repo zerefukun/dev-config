@@ -46,6 +46,16 @@ on:
           README's "The nightly run" is the whole wiring.
         type: boolean
         default: false
+      static-timeout-minutes:
+        description: >-
+          How many minutes the job that runs the suite gets on a run somebody waits
+          for, the static job or each leg under `test-shards`, a whole number from 15
+          to 60, the nightly's hour; for a suite whose ordinary run does not fit in
+          fifteen on a loaded runner. Under `nightly` the job gets the hour whatever
+          this says, and a value outside the range is refused on every run, the
+          nightly's included.
+        type: number
+        default: 15
       database:
         description: >-
           Which database gates run. `postgres` replays the migrations onto an empty
@@ -210,7 +220,7 @@ on:
       test-network:
         description: >-
           Why this repo's suite has to reach a real network. Empty — which is every repo
-          until one has an answer here — runs bun test sealed in a network namespace with
+          until one has an answer here — runs the suite sealed in a network namespace with
           nothing but loopback in it, so a live call fails where it is written rather than
           on the week somebody else's host is down.
         type: string
@@ -294,12 +304,18 @@ jobs:
     # Pinned rather than ubuntu-latest, which moves to another release on
     # GitHub's schedule: README, "Where it runs".
     runs-on: ubuntu-24.04
-    # An hour under the nightly, against fifteen minutes for the run somebody
-    # is waiting on. The property budget is what needs it: two minutes per
-    # property is a suite of them costing far more than the whole of an
-    # ordinary run, and a bound left at fifteen would cancel the long search
-    # rather than shorten it.
-    timeout-minutes: ${{ inputs.nightly && 60 || 15 }}
+    # An hour under the nightly, against `static-timeout-minutes`, fifteen by
+    # default, for the run somebody is waiting on. The property budget is
+    # what needs it: two minutes per property is a suite of them costing far
+    # more than the whole of an ordinary run, and a bound left at fifteen would
+    # cancel the long search rather than shorten it.
+    #
+    # The range of `static-timeout-minutes` is the guard step's below, not this
+    # line's: this is fixed before any step runs, so a value outside the range
+    # bounds the job only for the seconds until that step, the first after the
+    # checkout, refuses it. The legs' condition holds the same range, so no
+    # leg starts on such a value.
+    timeout-minutes: ${{ inputs.nightly && 60 || inputs['static-timeout-minutes'] }}
 
     # `--affected` is turbo's, and it is a CLI flag with no environment form — so
     # a workflow that runs a repo's root scripts by name has nowhere to say it
@@ -354,7 +370,9 @@ jobs:
       # that step makes, the build cache, which is kept around a build only
       # `build: true` runs, and `affected`, which needs a turbo to hand the flag
       # to — the one condition here that is a fact about the tree rather than
-      # about the inputs, which is why the step runs after the checkout.
+      # about the inputs, which is why the step runs after the checkout. Some
+      # are graded on their own value instead: `database` on the three words it
+      # takes, and `test-shards` and `static-timeout-minutes` on their ranges.
       #
       # The step has no `if:`. It had one, restating every condition its body
       # tests, and two statements of one rule is two places for it to be wrong:
@@ -386,6 +404,7 @@ jobs:
           BUILD_CACHE: ${{ inputs['build-cache'] }}
           AFFECTED: ${{ inputs.affected }}
           TEST_SHARDS: ${{ inputs['test-shards'] }}
+          STATIC_TIMEOUT_MINUTES: ${{ inputs['static-timeout-minutes'] }}
         run: |
           set -euo pipefail
           wrong=0
@@ -421,19 +440,18 @@ jobs:
               refuse "database reads \"$DATABASE\" — it is postgres (this workflow's own database job), external (a workflow wrapping this one runs the database gates in that job's place) or none (the repo has no schema)"
               ;;
           esac
-          # Re-asked here, because any one of the conditions above can be what
-          # selected this step: without it a repo running the database job and no
-          # mutation lane would be told its database inputs need a job it already
-          # asked for.
+          # Asked only off the database job: a repo running that job has asked
+          # for the inputs aimed at it, and without this condition it would be
+          # told they need a job it already asked for.
           #
           # `external` refuses these exactly as `none` does, and for the reason
           # the guards exist: the job they configure does not run here either
           # way. The wrapper that took that job over declares its own, and an
           # input passed to this workflow instead would be read by nothing.
           if [ "$DATABASE" != postgres ]; then
-            # The one graded on its value rather than on emptiness, because it is
-            # the one boolean here: `false` is what a caller who asked for
-            # nothing sends, and `-n` is true of it.
+            # Graded on its value rather than on emptiness, as every boolean in
+            # this step is: `false` is what a caller who asked for nothing sends,
+            # and `-n` is true of it.
             if [ "$UPGRADE_GATE" = true ]; then
               refuse "upgrade-gate: true needs database: postgres — the upgrade path is replayed by the database job"
             fi
@@ -475,17 +493,22 @@ jobs:
             refuse "build-cache needs build: true; the paths it names are kept around the build that input runs"
           fi
           # Sixteen, as the most legs the matrix below has a row for.
-          if [[ ! $TEST_SHARDS =~ ^[0-9]+$ ]] || ((TEST_SHARDS < 1 || TEST_SHARDS > 16)); then
+          if [[ ! $TEST_SHARDS =~ ^[0-9]+$ ]] || ((10#$TEST_SHARDS < 1 || 10#$TEST_SHARDS > 16)); then
             refuse "test-shards reads \"$TEST_SHARDS\" — it takes a whole number from 1 to 16: 1 runs the suite in the static job, and more splits it into that many legs"
-          elif [ "$MUTATION_LANE" = true ] && ((TEST_SHARDS > 1)); then
+          elif [ "$MUTATION_LANE" = true ] && ((10#$TEST_SHARDS > 1)); then
             refuse "mutation-lane: true needs test-shards: 1 — the lane grades the suite in the job that runs it, and with legs no job runs the whole suite; run the lane in a workflow whose suite fits one job"
+          fi
+          # The range the job's bound takes, stated here alone: a value outside
+          # it, nightly or not, is refused rather than run.
+          if ! [[ $STATIC_TIMEOUT_MINUTES =~ ^[0-9]+$ ]] || ((10#$STATIC_TIMEOUT_MINUTES < 15 || 10#$STATIC_TIMEOUT_MINUTES > 60)); then
+            refuse "static-timeout-minutes reads \"$STATIC_TIMEOUT_MINUTES\" — it takes a whole number of minutes from 15 to 60"
           fi
           if [ "$AFFECTED" = true ] && [ ! -f turbo.json ]; then
             refuse "affected: true needs a turbo.json at the repository root — --affected is turbo's flag, and without turbo it is an argument this repo's build and typecheck scripts would be handed and refuse"
           fi
           exit "$wrong"
 
-      - uses: zerefukun/dev-config/.github/actions/secret-scan@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
+      - uses: zerefukun/dev-config/.github/actions/secret-scan@e4f55bfc3db6aa35ef8c70497d60cfefea9698e4 # v0.85.0
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
 
@@ -500,33 +523,33 @@ jobs:
       # The declarative gates read the tree as committed, so they run before the
       # install: a repo that has drifted out of the contract says so in seconds
       # rather than after a full dependency resolution.
-      - uses: zerefukun/dev-config/.github/actions/repo-contract@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
+      - uses: zerefukun/dev-config/.github/actions/repo-contract@e4f55bfc3db6aa35ef8c70497d60cfefea9698e4 # v0.85.0
         with:
           database: ${{ inputs.database }}
           exemptions: ${{ inputs.contract-exemptions }}
           data-jobs-external: ${{ inputs['data-jobs-external'] }}
           operations-timed-otherwise: ${{ inputs['operations-timed-otherwise'] }}
 
-      - uses: zerefukun/dev-config/.github/actions/stack-gate@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
+      - uses: zerefukun/dev-config/.github/actions/stack-gate@e4f55bfc3db6aa35ef8c70497d60cfefea9698e4 # v0.85.0
         with:
           stack-allowlist: ${{ inputs.stack-allowlist }}
 
       # The caller's own workflows were schema-checked and pin-checked by
       # nothing until this ran here. Needs the Bun that setup-bun installed.
-      - uses: zerefukun/dev-config/.github/actions/lint-workflows@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
+      - uses: zerefukun/dev-config/.github/actions/lint-workflows@e4f55bfc3db6aa35ef8c70497d60cfefea9698e4 # v0.85.0
 
-      - uses: zerefukun/dev-config/.github/actions/suppression-hygiene@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
+      - uses: zerefukun/dev-config/.github/actions/suppression-hygiene@e4f55bfc3db6aa35ef8c70497d60cfefea9698e4 # v0.85.0
 
       - if: inputs['duplicate-code']
-        uses: zerefukun/dev-config/.github/actions/duplicate-code@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
+        uses: zerefukun/dev-config/.github/actions/duplicate-code@e4f55bfc3db6aa35ef8c70497d60cfefea9698e4 # v0.85.0
 
       # docs/gates/shell-scripts.md — nothing else here reads a repo's own shell.
-      - uses: zerefukun/dev-config/.github/actions/shell-scripts@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
+      - uses: zerefukun/dev-config/.github/actions/shell-scripts@e4f55bfc3db6aa35ef8c70497d60cfefea9698e4 # v0.85.0
 
       - if: inputs.compose
-        uses: zerefukun/dev-config/.github/actions/compose-lint@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
+        uses: zerefukun/dev-config/.github/actions/compose-lint@e4f55bfc3db6aa35ef8c70497d60cfefea9698e4 # v0.85.0
 
-      - uses: zerefukun/dev-config/.github/actions/install@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
+      - uses: zerefukun/dev-config/.github/actions/install@e4f55bfc3db6aa35ef8c70497d60cfefea9698e4 # v0.85.0
         with:
           git-ssh-key: ${{ secrets['git-ssh-key'] }}
 
@@ -536,7 +559,7 @@ jobs:
       # packages alone leaves lint, knip and the root typecheck reading files
       # nothing wrote this run.
       - if: inputs.build
-        uses: zerefukun/dev-config/.github/actions/build@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
+        uses: zerefukun/dev-config/.github/actions/build@e4f55bfc3db6aa35ef8c70497d60cfefea9698e4 # v0.85.0
         with:
           cache: ${{ inputs['build-cache'] }}
 
@@ -558,7 +581,7 @@ jobs:
       - run: bun run knip
 
       - if: inputs.test-shards == 1
-        uses: zerefukun/dev-config/.github/actions/test-suite@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
+        uses: zerefukun/dev-config/.github/actions/test-suite@e4f55bfc3db6aa35ef8c70497d60cfefea9698e4 # v0.85.0
         with:
           nightly: ${{ inputs.nightly }}
           test-network: ${{ inputs['test-network'] }}
@@ -571,17 +594,17 @@ jobs:
       # The bound is here rather than inside the action because a composite
       # action's own steps take no timeout-minutes; this is the only place a
       # caller can put one. Ten, short enough that a lane stuck on one mutant
-      # does not eat the job's fifteen and take the evidence of every step
-      # before it down with it. The lane ends its own run at nine
-      # (`RUN_DEADLINE_MS`) and says how far it got, so these ten are what
-      # catches the lane itself hanging. A mutant costs a test run, and one
-      # that hangs costs a whole case limit, a minute by default. A run
-      # reaches the lane's nine with mutants that hang, and the refusal then
-      # points at `mutation-case-timeout`, or with more mutants than nine
+      # does not eat the job's bound, fifteen minutes by default, and take the
+      # evidence of every step before it down with it. The lane ends its own
+      # run at nine (`RUN_DEADLINE_MS`) and says how far it got, so these ten
+      # are what catches the lane itself hanging. A mutant costs a test run,
+      # and one that hangs costs a whole case limit, a minute by default. A
+      # run reaches the lane's nine with mutants that hang, and the refusal
+      # then points at `mutation-case-timeout`, or with more mutants than nine
       # minutes hold, and it then points at changing fewer domain files.
       - if: inputs['mutation-lane']
         timeout-minutes: 10
-        uses: zerefukun/dev-config/.github/actions/mutation-lane@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
+        uses: zerefukun/dev-config/.github/actions/mutation-lane@e4f55bfc3db6aa35ef8c70497d60cfefea9698e4 # v0.85.0
         with:
           mutation-floor: ${{ inputs['mutation-floor'] }}
           mutation-tests: ${{ inputs['mutation-tests'] }}
@@ -589,11 +612,13 @@ jobs:
 
   # The suite as legs, each a runner of its own running bun's --shard of it.
   suite:
-    # The values the static job accepts as legs and no other, so a refused
-    # test-shards starts no runner: 2.5 and 17 are above 1 too.
-    if: ${{ contains(fromJSON('[2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]'), inputs.test-shards) && !inputs.mutation-lane }}
+    # The values the static job accepts as legs and as bounds and no other, so
+    # a refused test-shards or static-timeout-minutes starts no runner: 2.5 and
+    # 17 are above 1 too, and a leg bounded at 0 or -5 would still start.
+    if: ${{ contains(fromJSON('[2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]'), inputs.test-shards) && contains(fromJSON('[15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60]'), inputs['static-timeout-minutes']) && !inputs.mutation-lane }}
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ inputs.nightly && 60 || 15 }}
+    # The static job's bound, for its reason: a leg runs the suite it would.
+    timeout-minutes: ${{ inputs.nightly && 60 || inputs['static-timeout-minutes'] }}
     outputs:
       evidence: ${{ steps.suite.outputs.evidence }}
     strategy:
@@ -617,17 +642,17 @@ jobs:
         with:
           node-version: 24
 
-      - uses: zerefukun/dev-config/.github/actions/install@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
+      - uses: zerefukun/dev-config/.github/actions/install@e4f55bfc3db6aa35ef8c70497d60cfefea9698e4 # v0.85.0
         with:
           git-ssh-key: ${{ secrets['git-ssh-key'] }}
 
       - if: inputs.build
-        uses: zerefukun/dev-config/.github/actions/build@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
+        uses: zerefukun/dev-config/.github/actions/build@e4f55bfc3db6aa35ef8c70497d60cfefea9698e4 # v0.85.0
         with:
           cache: ${{ inputs['build-cache'] }}
 
       - id: suite
-        uses: zerefukun/dev-config/.github/actions/test-suite@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
+        uses: zerefukun/dev-config/.github/actions/test-suite@e4f55bfc3db6aa35ef8c70497d60cfefea9698e4 # v0.85.0
         with:
           nightly: ${{ inputs.nightly }}
           test-network: ${{ inputs['test-network'] }}
@@ -640,7 +665,7 @@ jobs:
     needs: suite
     # Run whatever the legs ended in, so a failed leg fails this job rather
     # than skipping it, which a branch rule reads as passing.
-    if: ${{ !cancelled() && contains(fromJSON('[2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]'), inputs.test-shards) && !inputs.mutation-lane }}
+    if: ${{ !cancelled() && contains(fromJSON('[2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]'), inputs.test-shards) && contains(fromJSON('[15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60]'), inputs['static-timeout-minutes']) && !inputs.mutation-lane }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
 
@@ -669,7 +694,7 @@ jobs:
         with:
           node-version: 24
 
-      - uses: zerefukun/dev-config/.github/actions/test-suite/floor@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
+      - uses: zerefukun/dev-config/.github/actions/test-suite/floor@e4f55bfc3db6aa35ef8c70497d60cfefea9698e4 # v0.85.0
         with:
           legs: ${{ runner.temp }}/legs
           shards: ${{ inputs.test-shards }}
@@ -686,11 +711,11 @@ jobs:
         with:
           # The upgrade gate replays the base ref's migrations, which are in the
           # history — and this job cannot fetch them later, because it holds no
-          # credentials and every repo here is private. Unconditional rather
-          # than keyed to the input: an expression that has to produce 0 rides
-          # on how GitHub casts it, and the failure mode of getting that wrong
-          # is a gate that reports nothing rather than one that says so. The
-          # static job already pays for the same history in the same run.
+          # credentials and a private repo's history needs them. Unconditional
+          # rather than keyed to the input: an expression that has to produce 0
+          # rides on how GitHub casts it, and the failure mode of getting that
+          # wrong is a gate that reports nothing rather than one that says so.
+          # The static job already pays for the same history in the same run.
           fetch-depth: 0
           # Nothing in this job pushes, and it installs and runs the repo's
           # dependencies in the same workspace the token would sit in.
@@ -703,12 +728,12 @@ jobs:
         with:
           node-version: 24
 
-      - uses: zerefukun/dev-config/.github/actions/install@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
+      - uses: zerefukun/dev-config/.github/actions/install@e4f55bfc3db6aa35ef8c70497d60cfefea9698e4 # v0.85.0
         with:
           git-ssh-key: ${{ secrets['git-ssh-key'] }}
 
       - if: inputs.build
-        uses: zerefukun/dev-config/.github/actions/build@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
+        uses: zerefukun/dev-config/.github/actions/build@e4f55bfc3db6aa35ef8c70497d60cfefea9698e4 # v0.85.0
         with:
           cache: ${{ inputs['build-cache'] }}
 
@@ -719,7 +744,7 @@ jobs:
       # reaches them and nothing else the job starts collides with them;
       # README's "Where it runs" has the rest.
       - id: services
-        uses: zerefukun/dev-config/.github/actions/services@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
+        uses: zerefukun/dev-config/.github/actions/services@e4f55bfc3db6aa35ef8c70497d60cfefea9698e4 # v0.85.0
         with:
           command: start
 
@@ -747,7 +772,7 @@ jobs:
                   console.log(`PORT=${s.port}`); s.stop(true);' >> "$GITHUB_ENV"
           printf 'DATABASE_URL=%s\nREDIS_URL=%s\n' "$DATABASE_URL" "$REDIS_URL" >> "$GITHUB_ENV"
 
-      - uses: zerefukun/dev-config/.github/actions/db-gate@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
+      - uses: zerefukun/dev-config/.github/actions/db-gate@e4f55bfc3db6aa35ef8c70497d60cfefea9698e4 # v0.85.0
         with:
           upgrade-gate: ${{ inputs.upgrade-gate }}
           semantic-fixtures: ${{ inputs['semantic-fixtures'] }}
@@ -776,6 +801,6 @@ jobs:
       # Under always(), so a gate that failed still leaves nothing running and
       # nothing on the runner's disk.
       - if: always()
-        uses: zerefukun/dev-config/.github/actions/services@d395eaac651dd225e5b226514660d4a79daf1742 # v0.80.2
+        uses: zerefukun/dev-config/.github/actions/services@e4f55bfc3db6aa35ef8c70497d60cfefea9698e4 # v0.85.0
         with:
           command: stop

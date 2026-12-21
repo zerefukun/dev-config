@@ -75,7 +75,7 @@ through `files` and `exports`, and each has a page of its own:
 | [`invariant-sweep`](docs/exports/invariant-sweep.md)              | the Playwright specs                    | no console error, thrown error, overflow or unprompted shift on its pages                                                                                |
 | [`count-budget`](docs/exports/count-budget.md)                    | the Playwright specs of a job           | a job's commits, DOM mutations, requests and bytes per phase, held exactly to ceilings the write command never raises                                    |
 | [`limiter-conformance`](docs/exports/limiter-conformance.md)      | the rate limiter's own suite            | STACK's rate-limit rule, executable                                                                                                                      |
-| [`property`](docs/exports/property.md)                            | every property test                     | `fc.assert` with the run's budget applied, so a nightly searches further                                                                                 |
+| [`property`](docs/exports/property.md)                            | every property test                     | `fc.assert` with the run's budget applied, so a nightly searches further, and a proof that the property reaches the states its law depends on            |
 | [`interleaving`](docs/exports/interleaving.md)                    | a property over Effect 4 fibers         | the order overlapping fibers run in, generated and replayable from a seed                                                                                |
 | [`response-schema`](docs/exports/response-schema.md)              | the API's own suite                     | every Elysia route declares a `response` schema, or is a named skip                                                                                      |
 | [`characterization-net`](docs/exports/characterization-net.md)    | a golden suite and its updater          | the harness rules that keep a large golden net honest                                                                                                    |
@@ -111,20 +111,24 @@ and `narrowing` is one import:
 import { must, nth, only, rejectionOf } from "@zerefukun/dev-config/narrowing";
 ```
 
-Three root modules are **commands** a repo runs rather than imports: installing
+Four root modules are **commands** a repo runs rather than imports: installing
 this package puts each in `node_modules/.bin`, so `bun run <command>` reaches it
 with no script of the repo's own.
 
 | Command                 | What it answers                                                                         | Page                                                               |
 | ----------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
 | `capacity-ramp`         | how many simultaneous users an address holds, and which path slowed first when it broke | [docs/commands/capacity-ramp.md](docs/commands/capacity-ramp.md)   |
-| `dev-server`            | one supervised dev server per worktree                                                  | [One dev server per worktree](#one-dev-server-per-worktree), below |
+| `dev-server`            | one boot of the checkout's app per worktree, with an empty Postgres of its own          | [One dev server per worktree](#one-dev-server-per-worktree), below |
+| `duplicate-code`        | what the duplicate-code gate says of HEAD, before the check workflow runs it            | [docs/commands/duplicate-code.md](docs/commands/duplicate-code.md) |
 | `request-timing-report` | per operation, where a log's requests spent their time                                  | [docs/exports/request-timing.md](docs/exports/request-timing.md)   |
 
 Gate code is deliberately **not** importable by the repos it gates — a gate in
 `node_modules` runs only if the repo's workflow remembers to, and it moves
 whenever the lockfile does. Anything a repo calls directly is one of these
-instead.
+instead. The duplicate-code gate's modules ship in `files` only so that the
+`duplicate-code` command can run them, and no `exports` entry names them, so
+importing one stays unsupported. The gate that decides is still the
+workflow's step.
 
 ## TypeScript
 
@@ -475,10 +479,11 @@ base enables, and that each driven one still reports — a rule
 that stays a name and goes quiet fails there rather than passing as a config
 switched on and answering for nothing.
 
-### The imports a pick has already answered
+### The imports a fleet decision has already answered
 
-Six of the stack's picks are decisions about which import to reach for, and
-this is where they stop being a thing to remember. Each diagnostic names **what
+Seven of the fleet's decisions, picks in STACK.md and rules in the canon's
+testing guidance, are decisions about which import to reach for, and this is
+where they stop being a thing to remember. Each diagnostic names **what
 the import lost to**, because it is the only place the loser of that decision is
 standing:
 
@@ -488,6 +493,7 @@ standing:
 | `beforeEach`, `afterEach`                              | `bun:test`              | everywhere            | a call the case makes itself, and `await using`                     | `no-restricted-imports`           |
 | `test`                                                 | `@playwright/test`      | everywhere            | the invariant sweep's `test`, which sweeps each page in its context | `no-restricted-imports`           |
 | `assert`, the default export                           | `fast-check`            | everywhere            | the property budget's `check`, which the run can turn up            | `no-restricted-imports`           |
+| `pre`                                                  | `fast-check`            | everywhere            | the legal input built in the generator, and a `reach` case          | `no-restricted-imports`           |
 | `useEffect`, `useLayoutEffect`, `useSyncExternalStore` | `react`                 | outside `**/hooks/**` | a named hook whose name says what it subscribes to                  | `anti-slop/no-unnamed-effects`    |
 | `useQuery`, `useInfiniteQuery`                         | `@tanstack/react-query` | under `**/routes/**`  | the loader's `ensureQueryData` and `useSuspenseQuery`               | `anti-slop/no-raw-query-hooks`    |
 
@@ -522,9 +528,12 @@ The two carriers differ in what they can see, and both differences are graded in
 - `no-restricted-imports` refuses a namespace import and a renamed one, a
   default import where the list names `default`, and a re-export through a
   barrel. It refuses a type-only import as well, which it gives no way to
-  allow: none of `beforeEach`, Playwright's `test` and fast-check's `assert`
-  has a use as a type, so that costs nothing here — and
-  the day a name on that list does, it is the carrier that has to change. What
+  allow: none of `beforeEach`, Playwright's `test`, and fast-check's `assert`
+  and `pre` has a use as a type, so that costs nothing there. fast-check's
+  default export does, as `import type fc` for `fc.Arbitrary<T>`, and is refused
+  as a type too, which costs a rename: import the type by name, as
+  `import type { Arbitrary }`. The day another name on that list has a use as a
+  type, it is the carrier that has to change. What
   it does not see is a dynamic `await import`, which the plugin rules do.
 
 The grant is the directory, which is the limit the effect and query bans carry: inside
@@ -628,7 +637,7 @@ writes through the structured logger, and a one-shot CLI carries a file-level
 disable with its reason, which is the shape the directive rule below already
 requires.
 
-The last two blocks are the [import bans](#the-imports-a-pick-has-already-answered)
+The last two blocks are the [import bans](#the-imports-a-fleet-decision-has-already-answered)
 that depend on where a file sits, each a scalar on a rule of its own. `hooks/`
 comes last of the two, so that a hook colocated under `routes/` is graded as a
 hook — an effect belongs there, and so does the fetch-on-interaction the raw
@@ -685,9 +694,11 @@ rule cannot reach them.) Restate
 the entries beside your own until
 [dev-config#86](https://github.com/gokayo43/dev-config/issues/86) makes that a
 gate rather than a thing to remember. What the base does carry is the other kind —
-[a pick STACK.md makes for the whole fleet](#the-imports-a-pick-has-already-answered),
-where the question is the same in every repo and the answer is the same too. The
-test is which document the message would cite, not which rule it is written as.
+[a decision the whole fleet makes](#the-imports-a-fleet-decision-has-already-answered),
+a pick in STACK.md or a rule in the canon, where the question is the same in
+every repo and the answer is the same too. The test is which document the
+message would cite, a fleet document or the repo's own, not which rule it is
+written as.
 
 ### Architecture rules
 
@@ -826,7 +837,7 @@ type says, but which import is already answered:
 | `no-test-support-imports` | an import of a `*.test-harness.*` or `*.fixture.*` file from outside a suite |
 
 The first three are rules rather than `no-restricted-imports` entries for the
-reasons [the two carriers](#the-imports-a-pick-has-already-answered) gives, and
+reasons [the two carriers](#the-imports-a-fleet-decision-has-already-answered) gives, and
 each follows its names through every spelling that reaches the value without
 importing it, a re-exporting barrel included, while leaving a type-only import
 alone. `no-test-support-imports` reads the specifier instead: its last path
@@ -1612,8 +1623,9 @@ suite needs on the host's loopback, which drops the seal, the junit report and
 the two checks over it that refuse a skipped test and an assertion-free one:
 this repo is the one repo not held to them (dev-config#58).
 
-A few cases run the real `sudo`: the sealed lane of `tests/test-suite.test.ts`
-and the cases that read a hidden process. On a machine whose rule is that
+A few cases run the real `sudo`: the sealed lane of `tests/test-suite.test.ts`,
+the cases that read a hidden process, and the dev server's suites on a machine
+whose Docker answers only through `sudo -n docker`. On a machine whose rule is that
 nothing runs under sudo, set `DEV_CONFIG_NO_SUDO=1`, and those cases fail at
 once with a line naming it instead of reaching sudo.
 
@@ -1707,8 +1719,11 @@ cases honestly. The
 cases about the call itself (what the step hands the helper) put a stand-in
 `sudo` on `PATH` and run anywhere. The file lock's and the dev server's suites
 need passwordless `sudo` too, to mount a `/proc` that hides other users'
-processes. The test-suite gate is the one gate here whose subject is not a
-module, so its cases extract the step out of the shipped `action.yml` and
+processes. The dev server's suites also start real Postgres containers, so
+they need Docker, reached as `docker` or `sudo -n docker`, and the Postgres
+image they pin, `postgres:16-alpine` at the digest in
+`tests/dev-server-fixture.ts`. The test-suite gate is the one gate here whose
+subject is not a module, so its cases extract the step out of the shipped `action.yml` and
 drive it over test suites of their own.
 
 The linting is the `lint-workflows` action — actionlint, pinned by version and
@@ -1738,7 +1753,12 @@ whose `runs.using` is `docker`. A server a job needs comes one way, through the
 `services` action, which holds its major, binds `127.0.0.1` on a port the kernel
 picked and pulls no image ("Where it runs"). An action reached as
 `owner/repo@sha` that is itself a Docker action is beyond what a read of this
-repository can see.
+repository can see. The only containers anywhere in CI are this repo's own
+suite's: `tests/dev-server-fixture.ts`, `tests/dev-server-holdings.test.ts` and
+`tests/dev-server-recipe.test.ts` start Postgres containers through the hosted
+runner's Docker inside `ci.yml`'s suite step, to grade the `dev-server`
+command, which starts them on a developer's machine. No calling repo's check
+starts one.
 
 There is no standalone `renovate-config-validator` package on npm; the binary
 ships inside `renovate`, which this repo pins as a devDependency so the run
@@ -1760,134 +1780,390 @@ config migration exit non-zero rather than print.
 
 `dev-server.ts` is a root module a repo **runs** rather than imports:
 installing this package puts a `dev-server` binary in `node_modules/.bin`, so
-every worktree of the repo has the same six commands without a script of its
-own. `dev-server-derive.ts` beside it is the half that can be answered without a
-machine — what a worktree's server is called, which port it gets, and what its
-record has to be — and is imported by the bin and by nothing else.
+every worktree of the repo has the same seven commands without a script of its
+own. It boots the checkout's app from the repo's recipe, with an empty Postgres
+of its own where the recipe names one, so an agent can drive a change in a
+browser and stop it again with one command each. Four modules sit beside it.
+`dev-server-recipe.ts` holds the `Recipe` and `RecipeContext` types and nothing
+else, and is the one a consuming repo imports. `dev-server-derive.ts` is the
+half that can be answered without a machine: what a worktree's boot is called,
+which port it gets, what a recipe, a record and the machine file have to be,
+and what the boot's environment is. `dev-server-registry.ts` is the registry's
+file store: where each file of a boot lives, how a record is read and written,
+and how a run's log is read. `dev-server-holdings.ts` reaches what a boot holds:
+Docker, the Postgres handshake and the signals to a process group.
 
-| Command                     | What it does                                                                                              |
-| --------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `bun run dev-server up`     | starts this worktree's server if it is not up, waits until it answers HTTP, prints its URL                |
-| `bun run dev-server down`   | stops it — SIGTERM to its process group, SIGKILL ten seconds later; exit 0 whether or not one was running |
-| `bun run dev-server status` | every server the repository has: branch, port, pid, whether the process is alive, and whether it answers  |
-| `bun run dev-server url`    | this worktree's URL, or exit 1 when no server is up                                                       |
-| `bun run dev-server logs`   | the tail of this worktree's log; `-f` follows it                                                          |
-| `bun run dev-server sweep`  | stops and forgets the servers of worktrees that are gone, and collects records that will not decode       |
+| Command                     | What it does                                                                                                     |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `bun run dev-server up`     | stops what this worktree runs, boots it afresh from the recipe, waits until it answers HTTP, prints its URL      |
+| `bun run dev-server down`   | stops it (SIGTERM to its process group, SIGKILL ten seconds later), then removes its database; exit 0 either way |
+| `bun run dev-server status` | every boot this user has, in any repository: branch, port, pid, process, HTTP, container and idle time           |
+| `bun run dev-server url`    | this worktree's URL, or exit 1 when nothing is up                                                                |
+| `bun run dev-server env`    | the path of the file holding this boot's variables, or exit 1 when there is no boot                              |
+| `bun run dev-server logs`   | the tail of this worktree's log; `-f` follows it                                                                 |
+| `bun run dev-server sweep`  | stops and forgets the boots of worktrees that are gone, and removes containers no record claims                  |
 
-Stdout is the answer — a URL, the table, log lines — and everything a person
-reads rather than pipes goes to stderr. So `open "$(bun run dev-server url)"` is
-a thing that works, and `up` in a script hands back a URL rather than a
-paragraph. A command refuses an argument it does not take rather than ignoring
-it, and it does so before it reads anything off the machine: a typo outside a
-repository prints the usage rather than git's complaint.
+Stdout is the answer (a URL, a path, the table, log lines), and everything a
+person reads rather than pipes goes to stderr. So `open "$(bun run dev-server
+url)"` works, and `up` in a script hands back a URL rather than a paragraph. A
+command refuses an argument it does not take rather than ignoring it, and it
+does so before it reads anything off the machine: a typo outside a repository
+prints the usage rather than git's complaint. `status` and `sweep` are about
+every boot of the user, so they run from any directory, checkout or not; the
+other five are about the worktree they run in.
+
+On a machine where nothing has booted, every command answers as it would with
+no boot (`down`, `status` and `sweep` exit 0, `url`, `env` and `logs` exit 1)
+and creates nothing.
 
 **Linux only.** The child is put in a session of its own with util-linux
-`setsid`, and the proof that a recorded pid is still the process this tool
-started is read out of `/proc`. Neither exists on macOS. Nobody on this fleet
-runs one, so there is no second path here rather than an untested one.
+`setsid`, the build lock is util-linux `flock`, and the proof that a recorded
+pid is still the process this tool started is read out of `/proc`. None of the
+three exists on macOS. Nobody on this fleet runs one, so there is no second path
+here rather than an untested one.
 
-**The whole contract with the repo is its `dev` script: it must bind `$PORT` on
-`$HOST`.** Four names are handed to it and nothing is read back out —
-`PORT`, `DEV_PORT`, `HOST=127.0.0.1` and `SITE_URL`, which are
-`project-template`'s names, so a template repo needs no edit at all. Loading a
-`.env` stays the repo's own business.
+### The recipe
+
+A repo says how its app starts in `dev-server.recipe.ts` at its root, whose
+default export is a `Recipe`:
+
+```ts
+import type { Recipe } from "@zerefukun/dev-config/dev-server";
+
+export default {
+  prepare: ["bun run db:migrate", "bun run db:seed", "bun run build"],
+  serve: "bun .output/server/index.mjs",
+  database: {
+    image:
+      "postgres:16-alpine@sha256:20edbde7749f822887a1a022ad526fde0a47d6b2be9a8364433605cf65099416",
+  },
+  env: ({ stateDir, secret }) => ({
+    AUTH_SECRET: secret("auth"),
+    UPLOAD_DIR: `${stateDir}/uploads`,
+  }),
+} satisfies Recipe;
+```
+
+- `serve` (required) is a command line that starts the app. It must bind
+  `$PORT` on `$HOST`.
+- `prepare` is a list of command lines run in order before `serve`, each to
+  completion, such as a migration, a seed and a build. A failing one fails the
+  boot.
+- `database` is `{ image }`, a Postgres image pinned by digest. Postgres is the
+  only kind because it is the only one a consumer needs.
+- `env` is a function from `{ stateDir, secret }` to the extra variables the app
+  needs, as a plain object of strings. `secret(name)` is 32 random bytes as hex,
+  made for this boot and the same for the same name within it. `stateDir` is a
+  directory of this boot's own, mode 0700, emptied at every `up`.
+
+Where the file is absent the recipe is `{ serve: "bun run dev" }`, so a
+template repo whose `dev` script binds `$PORT` on `$HOST` needs no recipe.
+Command lines run through `sh -c`. The default export is checked when `up`
+reads it, before anything starts: an unknown key, an empty command, an image
+without a digest, or an `env` that is not a function is refused with the field
+named. So is what `env` returns, when it is not a plain object (a promise, a
+Map or a class instance), or when one of its variables is not a string, is not
+a variable name, collides with a name the tool sets or passes through, or has a
+value the values file could not hand back unchanged (see The environment). The
+export `@zerefukun/dev-config/dev-server` holds types and nothing else, so a
+recipe that imports a value from it fails to type-check rather than at run
+time. The type only helps while the recipe is written, and the check is what
+holds when it is run.
+
+**`bunfig.toml` must set `env = false`, and `up` refuses a repo where it does
+not.** Without it Bun fills every variable the caller did not pass from the
+dotenv files of the directory it starts in, in the tool's own process and in
+every `bun` below it, and no flag given from outside reaches the inner process
+(measured, Bun 1.4). Bun reads `bunfig.toml` from that same directory, so the
+root's setting does not reach a `bun` a serve command starts in a workspace
+below it, by `cd apps/web` or by `bun run --filter web`. So `up` also refuses
+when any directory of the worktree, `node_modules` and `.git` excepted, holds a
+file Bun loads as dotenv and has no `bunfig.toml` of its own that sets
+`env = false`, and names the file. The files Bun loads are `.env`, `.env.local`,
+and `.env.development`, `.env.production` and `.env.test` with their `.local`
+forms, depending on `NODE_ENV`, which a recipe may set; `.env.example` is not
+one. The root's `bunfig.toml` sets `env = false` whether or not it has a dotenv
+file. A boot whose environment a `.env` beside the checkout can change is not
+the boot the recipe describes, and a `.env` that points at a live database makes
+it that database's client.
+
+### What `up` does
+
+**Every `up` is a fresh boot from the files as they are now, on an empty
+database.** Under the worktree's lock it:
+
+1. stops what this worktree runs: its process group where the record proves it,
+   and its container where the container's labels prove it;
+2. counts the user's other boots, and at the cap takes the place of one whose
+   lease has run out, or refuses (see The cap, the build lock and the lease);
+3. starts the container where the recipe names a database, and waits until
+   Postgres answers its handshake on the published port;
+4. starts one child in a session of its own and records it, and the child runs
+   each `prepare` under the user's build lock, then `serve`, with the output of
+   both in the worktree's log;
+5. waits for the first HTTP answer, the wait covering `prepare`, and prints the
+   URL.
+
+Rebuilding on every `up` costs the repo's build time, which is chosen over
+recording what a boot was built from and comparing: that would be faster and can
+miss a changed input. `url` starts nothing, so a script that only needs the
+address calls `url` rather than `up`.
+
+`up` waits two minutes for the first HTTP response before it gives up, and it
+stops waiting the moment the child exits rather than sitting out the clock.
+Either way it stops the child, removes the container, forgets the record, says
+that nothing of the boot is left running and prints the last 40 lines its own
+run wrote to the log. `DEV_SERVER_READY_TIMEOUT_MS` shortens the wait and is
+read before anything is started, which is what this repo's own suite sets. The
+log is appended to rather than truncated, with a dated header per run, so a boot
+that fails on its first line does not destroy the log somebody came to read. A
+run's lines are read from the byte its header ends at, so whatever an earlier
+run printed, multi-byte characters included, never moves them.
+
+### The environment
+
+`prepare` and `serve` receive exactly these names, and nothing else of the
+caller's environment:
+
+- `PATH` and `HOME`, from the caller;
+- `PORT`, `DEV_PORT` (the same number), `HOST=127.0.0.1` and `SITE_URL`, which
+  are `project-template`'s names;
+- `DATABASE_URL`, only with a database, naming the container this `up` started
+  with a password made for this boot;
+- what the recipe's `env` returns;
+- `TMPDIR` and `RUNNER_TRACKING_ID`, where the caller has them. A machine that
+  points `TMPDIR` somewhere deliberate means every process to see it, and
+  GitHub's runner finds a job's leftover processes by `RUNNER_TRACKING_ID`.
+
+An agent's shell carries tokens and the addresses of live systems, and a boot
+that inherited them could reach a party outside the machine. Since no recipe
+field can set a name the tool sets, `DATABASE_URL` always names this boot's own
+database.
+
+Every value but `PATH`, `HOME`, `TMPDIR` and `RUNNER_TRACKING_ID` is also
+written to a file in the registry, mode 0600, as `NAME=value` lines. `env`
+prints its path, which is where an agent reads a sign-in value the recipe made
+with `secret`, and a CI job appends it to `$GITHUB_ENV`. **A value the file
+could not hand back unchanged is refused**, naming the variable: one holding a
+line break, a NUL, `#` or `$`, one that starts with a quote, and one that starts
+or ends with a space. Measured against Bun's dotenv reader, it trims the spaces,
+ends a value at `#`, strips the quotes and expands `$NAME`; `$GITHUB_ENV` reads
+the line as it is, so a value safe for one is safe for both.
 
 `HOST` is a request rather than a guarantee, so `up` asks the machine once the
-server answers: if the port also answers on `127.0.0.2` or on any of this
-machine's real addresses, the dev script is binding every interface instead of
-`$HOST`, and the child is stopped. A dev server reachable from the LAN is
+boot answers: if the port also answers on `127.0.0.2` or on any of this
+machine's real addresses, the app is binding every interface instead of
+`$HOST`, and the boot is stopped. A dev server reachable from the LAN is
 somebody else's code running on this machine's ports.
 
+### The database
+
+The container is `docker run` of the recipe's image, named
+`dev-server-<tag>` with the worktree path's tag, carrying the label
+`dev-server.registry` with the registry's path and the label
+`dev-server.worktree` with the worktree's. It publishes Postgres on
+`127.0.0.1` only, on a port Docker picks: Docker's NAT bypasses ufw, so a
+publish on every interface is a database reachable from the internet. It has a
+1 GB memory cap with no swap beyond it, so a boot cannot take the memory the
+rest of the machine runs on. Its data is on a 512 MB tmpfs at `/dev-server/pgdata`, a path
+of the tool's own handed to the image as `PGDATA`: the images disagree on their
+own default (Postgres 18 moved it, and its entrypoint refuses a mount at 16's),
+and naming the path is what lets one run start every major. Its password is
+random per boot and goes in through an `--env-file` that is deleted once the
+container has started, so it never appears in a process list.
+
+`up` calls `docker` where the user may, and `sudo -n docker` otherwise, and
+asks only when a boot has a container to ask about: a recipe that names no
+database never needs Docker. Where neither answers, a command that needs a
+container fails and says why each did not; `sweep` still collects records, says
+that containers were not checked, and exits 0.
+
+**A container is touched only when both labels prove it is this worktree's.**
+A container carrying this worktree's name with another worktree's label, or
+another registry's, is a tag collision or somebody else's database, and every
+command that would act on it refuses and names whose it is; `status` shows it
+as `not ours`.
+
+### The registry
+
+**One directory per user holds every record, log, lock, values file and state
+directory, whatever repository the boot belongs to**:
+`$XDG_STATE_HOME/dev-server`, or `~/.local/state/dev-server` where
+`XDG_STATE_HOME` is unset, mode 0700, with the records, the logs and the values
+files 0600 as well, because a log holds whatever the app printed and a values
+file holds its secrets. The cap is a count of a user's boots, so the records
+have to sit where every repository's `up` sees them. CI's user has a registry of
+its own, so an agent's forgotten boot never fails a CI run.
+
+A record holds `format: 1`, the worktree, the branch, the port, when the boot
+started, whether the recipe names a database, and the child by pid, boot id and
+start tick once it has been spawned. The container is not in it: it is found by
+its name and proven by its labels. The record is written whole and moved into
+place, and `up` writes it before each thing it starts: whether there is a
+database before the container, the child before the child does anything. The
+child waits on its stdin for `up` to say go, and `up` says it only once the
+child is recorded, so an `up` killed between the spawn and that write leaves a
+child that exits without running anything. An `up` killed after `docker run`
+leaves a container that the next `up` or `down` finds by its name and labels,
+or `sweep` by its labels.
+
+**The registry is shared by repos pinned to different releases, so a record
+carries its format.** A JSON object whose `format` is not this release's is
+another release's record: it counts toward the cap, `status` lists it as
+written by another release, `sweep` never removes it or its container, and a
+command in its worktree refuses and names the format. A file that is not a JSON
+object with a `format` is junk.
+
 **Identity is the worktree, never a name derived from it.** The record and the
-log are `<branch-slug>-<tag>.json` and `.log`, where the slug is for a reader
-and the tag is a hash of the worktree's own path. Two branches that differ only
-in punctuation or case reduce to one slug, and two detached worktrees share one
-short commit — so anything keyed on a readable name is one record and one port
-for two servers, which is one worktree serving another's code under a URL it
-printed itself. Every command also checks the `worktree` field of what it reads
-and refuses a record naming a different checkout, because a 32-bit tag is short
-enough to owe that check.
+log are `<directory-slug>-<tag>.json` and `.log`, where the slug of the
+worktree's directory name is for a reader and the tag is a hash of the
+worktree's own path. Every command also checks the `worktree` field of what it
+reads and refuses a record naming a different checkout, because a 32-bit tag is
+short enough to owe that check.
+
+One unreadable record does not take the tool down with it. `status` lists it as
+junk with its path, `sweep` collects it, and the other commands say so on stderr
+and carry on as if it were absent. `down` without a readable record still looks
+for the worktree's container and removes it where its labels prove it ours.
+
+`XDG_STATE_HOME` and `DEV_SERVER_MACHINE_FILE` move the registry and the machine
+file. This repo's suite sets both, so its boots and counts never meet a real
+user's.
+
+### The cap, the build lock and the lease
+
+**The machine's file `/etc/dev-server.json` holds `maxBoots`**, the number of
+boots one user may run at once, with or without a database, **and
+`leaseMinutes`**:
+
+```json
+{ "maxBoots": 2, "leaseMinutes": 60 }
+```
+
+Both keys are required and both are whole numbers of at least 1. Where the file
+is absent they are 1 and 60. A machine sets `maxBoots` from what one boot costs
+it beside what else it runs: a boot of a built app with its database is a few
+hundred megabytes, and a browser driving it adds about a gigabyte. The count is
+taken under a lock across the whole registry, so `up`s racing in several
+repositories cannot all count the same boots and all start.
+
+**A record counts toward the cap only while it holds something**: its child is
+alive, or its worktree's container exists. A record that keeps only a port,
+because its boot died or a refused `up` kept the claim, does not count. Another
+release's record always counts, since this release cannot read what it holds.
+
+At the cap `up` refuses, naming each holder's worktree, its age, how long it has
+been idle and whether it answers, and tells the agent what to do: run `sweep`,
+and if `up` is still refused, report that and stop. It never stops another
+worktree's boot itself.
+
+**One `prepare` runs at a time per user**, under `build.lock` in the registry,
+which the child holds while its `prepare` commands run and lets go of before
+`serve`. A build of a full app can take well over a gigabyte at its peak, and
+two at once beside open browsers is the case that does not fit. `up` says when
+its child is waiting for the lock, so a slow `up` is not a silent one.
+
+**A boot's lease is renewed by every command about its worktree** (`up`,
+`down`, `url`, `env` and `logs`). A boot whose lease has run out keeps running
+until an `up` in another worktree finds the cap full, and that `up` stops it,
+says so and takes its place. Nothing else stops a boot by time. Without a lease,
+two forgotten boots refuse every later `up` of that user, and the only way out
+is one agent stopping another's work. An idle boot whose worktree is
+mid-command, so that its lock is held, is passed over and named in the refusal
+as busy.
+
+### Ports and process groups
 
 **The port is derived, never allocated.** A worktree's block is ten ports, hashed
-(FNV-1a) from `<package name>/<branch>` and landing between 20000 and 60000, and
+(FNV-1a) from `<package name>/<branch>` and landing between 20000 and 32767, and
 the first port in that block nothing is holding is the one claimed. The branch is
-hashed **as git spells it** — `feat/x` and `feat-x` are two worktrees and must be
-two blocks — and a detached worktree hashes its path instead, since its name is
-not its own. The package name is in the hash and not merely beside it: every repo
-on a machine has a `main`. The range deliberately overlaps the ephemeral ports
-the kernel hands out, which no span of this size could avoid, so every port is
-probed before it is claimed rather than assumed free.
+hashed **as git spells it**, since `feat/x` and `feat-x` are two worktrees and
+must be two blocks, and a detached worktree hashes its path instead, since its
+name is not its own. The package name is in the hash and not merely beside it:
+every repo on a machine has a `main`. The range ends below 32768, the lowest port
+Linux hands an outgoing connection by default, because a port in that range can
+be taken by any outgoing connection between the probe at the start of `up` and
+`serve` binding it.
 
 **A claimed port is refused, never stepped over.** If something else is listening
 on the port a worktree already claimed, `up` says so, names the port and exits 1.
 Falling forward to the next free one would keep `up` working and quietly break
-the only property the derivation is for — that this worktree's URL is still this
+the only property the derivation is for: that this worktree's URL is still this
 worktree's URL tomorrow. `dev-server down` gives the claim up, and the next `up`
-derives again.
+derives again. A refused `up` keeps the claim.
 
-**One `up` per worktree at a time**, held over the whole read-decide-spawn-write
+**One `up` per worktree at a time**, held over the whole stop-count-start-write
 with a lock file beside the record. Two of them racing that sequence both bind:
 measured, five concurrent pairs left four servers running that no record named.
-A lock whose holder is gone is taken rather than waited on — the holder is named
-by pid, boot id and start tick, exactly as a server is, and a holder that has
-exited is gone whether or not it has been reaped — so a run killed mid-`up`
-costs the next one nothing.
+A lock whose holder is gone is taken rather than waited on. The holder is named
+by pid, boot id and start tick, exactly as a child is, and a holder that has
+exited is gone whether or not it has been reaped, so a run killed mid-`up` costs
+the next one nothing.
 
 **A recorded pid is not trusted on its number.** A pid is reused, and a reboot
 recycles every one of them at once, so the record carries the boot id it was
 taken on and the tick the process started at (`/proc/<pid>/stat` field 22); all
 three are re-read before any signal, and a mismatch means the record names
 nobody. Since what gets signalled is a process _group_, the pid must also still
-lead its own — which `setsid` guarantees for anything this tool started, and
+lead its own, which `setsid` guarantees for anything this tool started, and
 nothing else. A record whose pid or port is a number no derivation here could
 have produced is not a record at all.
 
-**A server that has died is stopped, whether or not it has been reaped.** A
+The child is a shell that runs each command in a shell of its own and stays the
+group's leader until `serve` exits. A leader that `exec`ed `serve` would be
+`bun run`, which exits on SIGTERM while the app it started may not, and a group
+whose leader is gone can no longer be proven this tool's, so SIGKILL would have
+nothing it may reach.
+
+**A boot that has died is stopped, whether or not it has been reaped.** A
 process that has exited keeps its `/proc` entry, as a zombie, until whatever
 adopted it reaps it, which a busy machine does late. Every command reads such a
-server as not running: `status` shows it dead, `up` starts a fresh one, and
+boot as not running: `status` shows it dead, `up` starts a fresh one, and
 `down` forgets its record, says it was already gone and exits 0. Dead means
 state `Z` or `X` (`/proc/<pid>/stat` field 3) with no thread still running
 (field 20, the thread count, at most 1): a process whose main thread alone has
 exited shows `Z` as well, and still runs. Until the dead leader is reaped it
 pins its process group, so whatever still runs in that group is provably the
-server's: `down`, and `up` before it starts the fresh one, send the group
-SIGKILL, with no grace period since the server is already dead, and forget or
+boot's: `down`, and `up` before it starts the fresh one, send the group
+SIGKILL, with no grace period since the boot is already dead, and forget or
 replace the record only once nothing in the group runs. Once the leader is
-reaped nothing proves the group is the server's, and anything that outlived it
+reaped nothing proves the group is the boot's, and anything that outlived it
 is left alone.
 
-**The records live in git's common directory** — `$(git rev-parse
---git-common-dir)/dev-server/`, mode 0700, with each record and log 0600 because
-the log holds whatever the dev script printed, environment included. That is one
-directory per repository whatever `git worktree` does to it: never tracked, so no
-consumer is asked for a `.gitignore` line, and still there when a worktree's own
-directory is not — which is the state `sweep` exists for. A record holds the
-worktree path, the branch, the package name, the port, the pid, the boot id, the
-start tick, the log path and when it started; it is written whole and moved into
-place, and `up` writes it the moment there is a pid to write. The window that
-remains is `up` itself dying between the spawn and that write: the child is then
-orphaned with no record, and what surfaces it is the next `up` refusing the port
-it is holding.
+### `sweep`
 
-One unreadable record no longer takes the repository's tool down with it.
-`status` lists it as junk with its path, `sweep` collects it, and the other
-commands say so on stderr and carry on as if it were absent.
+A record whose worktree path is gone, removed with `git worktree remove` or
+deleted outright, in any repository, is a boot nobody can stand in front of any
+more, so `sweep` stops it, removes its container and drops its record, values
+file, state directory and log. Then it removes every container labelled with
+this registry that no record claims: one whose worktree has no record, or a
+record of this release that names no database. The rule is "the path is not
+there", which a worktree on an unmounted volume also satisfies: `sweep` would
+stop its boot too. Every other record is left alone, and so is another
+release's record and its container. Each removal happens under that worktree's
+lock with the record read again there, so a boot mid-`up` is never swept from
+under it. A worktree whose lock is held is mid-command, an `up` for as long as
+two minutes, so `sweep` skips it and names it rather than waiting.
 
-**`sweep` is the one command that reads `git worktree list`.** A record whose
-worktree is no longer there — removed with `git worktree remove`, or deleted
-outright, which git still lists as prunable — is a server nobody can stand in
-front of any more, so it is stopped and its record and log are dropped. The rule
-is "the path is not there", which a worktree on an unmounted volume also
-satisfies: `sweep` would stop its server too. Every other record is left alone.
+### Upgrading from a release before 0.85.0
 
-`up` waits two minutes for the first HTTP response before it gives up, stops the
-child and prints the last 40 log lines. It stops waiting the moment the child
-exits, rather than sitting out the clock for a process that is already gone.
-`DEV_SERVER_READY_TIMEOUT_MS` shortens that and is read before anything is
-started, which is what this repo's own suite sets. The log is appended to rather
-than truncated, with a dated header per run, so a spawn that fails on its first
-line does not destroy the log somebody came to read.
+0.85.0 replaced the tool's contract, and these changes break a caller of the
+old one:
+
+- `up` restarts a running boot rather than doing nothing while it answers.
+- The child no longer inherits the caller's environment; it gets the names
+  listed above.
+- `up` refuses a repo whose `bunfig.toml` does not set `env = false`, and a
+  dotenv file below the root in a directory whose own `bunfig.toml` does not.
+- Ports are derived between 20000 and 32767 rather than 20000 and 60000, so a
+  worktree's URL changes once.
+- Records moved from `$(git rev-parse --git-common-dir)/dev-server/` to the
+  registry, so the new tool does not see a server the old one started. Run
+  `bun run dev-server down` in each worktree before upgrading, or stop it by its
+  pid afterwards.
+- `status` lists every boot the user has, in every repository, rather than the
+  repository's own, and a record is named after the worktree's directory rather
+  than its branch.
 
 ## Secret scanning
 
@@ -1963,6 +2239,7 @@ actions/runner-images' `images/ubuntu/Ubuntu2404-Readme.md` (image
 | every job, Playwright under node                 | Node 24, which parses `await using` (the image's default 22 does not) | `actions/setup-node`, from the image's tool cache                                                               |
 | this repo's `bun install` (`re2`)                | `g++`, `make`, `python3`, Node 24's headers                           | the image                                                                                                       |
 | this repo's browser suites                       | Playwright's headless chromium and its libraries                      | `ci.yml`, with `playwright install --with-deps`                                                                 |
+| this repo's dev-server suites                    | Docker, reachable by the job's account, and the pinned Postgres image | the image's Docker; the suites pull the image                                                                   |
 | `build`                                          | the build tool's cache                                                | GitHub's Actions cache, through `actions/cache`                                                                 |
 
 The `services` action refuses a Postgres that is not 16 and a Redis that is not
@@ -2055,7 +2332,8 @@ it runs. Effect says which, per input.
 | ---------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `build`                      | `false`  | Runs `bun run build` before the static gate and before the boot gate.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `build-cache`                | `""`     | Paths the build tool caches in, one per line, relative to the repository root, such as `.next/cache` for Next. Restored from GitHub's Actions cache before the build and saved after one that passed, under a new key per save; the restore takes the newest save under the lockfile's key. A store failure warns and builds cold. Refused: an absolute path, a `~` path, a glob character, a `..` segment, the root itself, a path named twice or inside another, no `bun.lock`, no `build: true`.                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `nightly`                    | `false`  | The run nobody is waiting on: property tests get fifty times the runs they ask for with a two-minute limit on each, the fuzzer gets ten minutes instead of twenty seconds, and both jobs get a timeout that fits. The caller supplies the schedule, and a second job of its own files what a red one leaves behind — [The nightly run](#the-nightly-run).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `nightly`                    | `false`  | The run nobody is waiting on: property tests get fifty times the runs they ask for, with no new run of any one property started after two minutes, the fuzzer gets ten minutes instead of twenty seconds, and both jobs get a timeout that fits. The caller supplies the schedule, and a second job of its own files what a red one leaves behind — [The nightly run](#the-nightly-run).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `static-timeout-minutes`     | `15`     | How many minutes the job that runs the suite gets on a run somebody waits for, the static job or each leg under `test-shards`, for a suite whose ordinary run does not fit in fifteen on a loaded runner. A whole number from 15 to 60, the nightly's hour; anything else is refused on every run, the nightly's included. Under `nightly: true` the job gets the hour whatever this says.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `affected`                   | `false`  | Runs the `typecheck` lane over the packages a pull request changed, via turbo's `--affected` with `TURBO_SCM_BASE` set to the pull request's base commit. Needs `turbo.json` at the root and is refused without one; ignored on a push, where `main` stays the full run.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `database`                   | `none`   | `postgres` adds the database job: an empty Postgres, the migrations replayed onto it twice, the app booted against the result, its route table held to the base ref's, and generated requests sent to every route it serves. `external` says a workflow wrapping this one runs the database gates in that job's place. `none` is a repo with no schema. Anything but `none` makes `db:migrate` part of the repo contract; anything outside the three is refused.                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `compose`                    | `false`  | Holds `docker-compose.yml` to the deployment shape.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
@@ -2201,7 +2479,9 @@ From `format:check` to `knip` the chain is the local `bun run check`, and the
 suite after it is the local `bun run test`, or `bun test` where the repo
 declares no `test` script. The git hooks run none of it on push,
 because the chain runs once, on the state that lands, at landing or in CI. The
-rest is what only CI has.
+duplicate-code gate also runs in a checkout, as the
+[`duplicate-code` command](docs/commands/duplicate-code.md). The rest is what
+only CI has.
 
 The declarative gates come before `bun install` deliberately. They read the tree
 as committed, so a repo that has drifted out of the contract says so in seconds
@@ -2434,7 +2714,7 @@ nobody reads.
 
 `nightly: true` is the run nobody is waiting on, and what it buys are searches
 nobody would sit through: every property test runs fifty times the inputs it
-asks for, with two minutes as the most any one property may spend, and the route
+asks for, with no new run of any one property started after two minutes, and the route
 fuzzer gets ten minutes instead of twenty seconds. Both jobs get a timeout that
 fits, and every suite, a wrapper and a script that states its own limit
 included, gets `--timeout 600000` last on its command line. On every other run,
@@ -2506,8 +2786,9 @@ occurred in 60 days"
 ([events that trigger workflows](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows));
 the same page adds that a fork of a public repository has its scheduled
 workflows disabled by default. Nothing there applies to a private repository,
-and of the repos that call this workflow only `dev-config-db` is public — so for
-every other one the schedule keeps running through however quiet a month gets.
+so a private caller's schedule keeps running through however quiet a month
+gets. This repository is public, so its own nightly in `ci.yml` is the one
+that sixty quiet days disable.
 Re-enabling a disabled one is a button on the workflow's page in the Actions
 tab.
 
@@ -2611,10 +2892,10 @@ exact = true
 
 `exact`, and not `saveExact`: bun reads the first and ignores the second, so a
 repo declaring the second pins nothing while carrying the field that says it
-does. Probed as a matched pair on both ends of the range this fleet runs, with
-`HOME` neutralised so no user bunfig decides it — `bun add lodash` writes
-`4.18.1` under `exact = true` on bun 1.3.11 and 1.4.0, and `^4.18.1` under
-`saveExact = true` on both, exactly as declaring neither does. The repo contract
+does. Probed as a matched pair on bun 1.3.11, 1.4.0 and 1.4.4, the floor the
+repo contract holds a repo to, with `HOME` neutralised so no user bunfig
+decides it — `bun add lodash` writes `4.18.1` under `exact = true` on each, and
+`^4.18.1` under `saveExact = true` on each, exactly as declaring neither does. The repo contract
 grades the key bun actually reads.
 
 A package published minutes ago cannot be installed, so a compromised release

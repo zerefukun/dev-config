@@ -87,6 +87,7 @@ const NOTHING_SET = {
   BUILD_CACHE: "",
   AFFECTED: "false",
   TEST_SHARDS: "1",
+  STATIC_TIMEOUT_MINUTES: "15",
 };
 
 /** The rows of README's input table, by the input each names. */
@@ -366,8 +367,9 @@ describe("what a caller may pass, and what the jobs do with it", () => {
   );
 
   // Wrong implementations: a range that lets 0 or 17 through, which the
-  // legs' matrix has no row for, and a test that reads 2.5 as a number.
-  test.each(["0", "17", "2.5", "-1", "two", ""])(
+  // legs' matrix has no row for, a test that reads 2.5 as a number, and bash
+  // arithmetic reading "017" as octal 15.
+  test.each(["0", "17", "017", "2.5", "-1", "two", ""])(
     "a test-shards of %j is refused",
     async (value) => {
       const { status, output } = await ran(VALIDATION, MONOREPO, {
@@ -415,6 +417,45 @@ describe("what a caller may pass, and what the jobs do with it", () => {
         PROBE_COMMAND: "bun run scripts/probe.ts",
         PROBE_TIMEOUT: "300",
       }),
+    ).toMatchObject({ status: 0 });
+  });
+});
+
+describe("the bound of the job that runs the suite", () => {
+  // A golden, because nothing here evaluates a GitHub expression. The range is
+  // not on this line: on GitHub a job bounded at 0 and at -5 still started, and
+  // the guard below refused each in seconds, so the guard is the range's one
+  // statement. The wrong implementations are `|| 15`, which never reads the
+  // input, and the input read ahead of the nightly, which cuts the long search
+  // short on a repo that raised its ordinary bound.
+  test("is the hour under nightly, else the caller's number", () => {
+    expect(STATIC["timeout-minutes"]).toBe(
+      "${{ inputs.nightly && 60 || inputs['static-timeout-minutes'] }}",
+    );
+  });
+
+  // A caller who passes nothing has to get the fifteen every caller had before.
+  test("is declared as a number defaulting to fifteen", () => {
+    expect(record(INPUTS["static-timeout-minutes"])).toMatchObject({ type: "number", default: 15 });
+  });
+
+  // Wrong implementation: no guard, so a value outside the range bounds the
+  // whole job, at nothing or past the nightly's hour; and bash arithmetic
+  // reading "061" as octal 49.
+  test.each(["0", "-5", "14", "61", "061", "20.5"])("a value of %s is refused", async (value) => {
+    const { status, output } = await ran(VALIDATION, MONOREPO, {
+      ...NOTHING_SET,
+      STATIC_TIMEOUT_MINUTES: value,
+    });
+    expect(output).toContain(`::error::static-timeout-minutes reads "${value}"`);
+    expect(status).not.toBe(0);
+  });
+
+  // ...and its other half: a guard that refused the edges would refuse the
+  // default every caller sends and the hour the range is written to reach.
+  test.each(["15", "30", "60"])("a value of %s passes", async (value) => {
+    expect(
+      await ran(VALIDATION, MONOREPO, { ...NOTHING_SET, STATIC_TIMEOUT_MINUTES: value }),
     ).toMatchObject({ status: 0 });
   });
 });

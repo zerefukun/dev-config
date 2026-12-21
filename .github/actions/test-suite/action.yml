@@ -135,10 +135,10 @@ runs:
         fi
 
         # The property budget, for the run nobody is waiting on. Fifty times the
-        # runs each property asked for, and two minutes as the most any one of
-        # them may spend reaching that — the factor alone turns one slow
+        # runs each property asked for, and no new run of any one of them
+        # started after two minutes — the factor alone turns one slow
         # property into a job that never ends, and the pair says "as many runs
-        # as fit in two minutes" instead. Both are read by `property.ts` at the
+        # as start inside two minutes" instead. Both are read by `property.ts` at the
         # root of this package, which is where what they mean is written; this
         # is the one place they are spelled out rather than imported, because
         # this end is bash.
@@ -157,10 +157,11 @@ runs:
         # 2026-11-19). A minute is the ceiling wmstcs's wrapper and nfp-elysia's
         # script each chose under that load: a test needing up to 1.8s of CPU
         # passes at a 3% share, and a hung one costs a minute of the job's
-        # fifteen. bun keeps the last --timeout it is given, so this one would
-        # outrank a limit the script states and is left off it; any other
-        # script is a suite command its repo designed, limit included, and gets
-        # nothing. docs/gates/test-suite.md has the rest.
+        # bound, fifteen minutes unless the caller passes
+        # `static-timeout-minutes`. bun keeps the last --timeout it is given,
+        # so this one would outrank a limit the script states and is left off
+        # it; any other script is a suite command its repo designed, limit
+        # included, and gets nothing. docs/gates/test-suite.md has the rest.
         #
         # A spelling this does not know is refused rather than read as "not
         # nightly": the nightly is the run nobody watches, and a typo there is a

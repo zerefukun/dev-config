@@ -31,9 +31,9 @@ function only(job: ConfigObject, action: string): ConfigObject {
 const LEG_STEP = only(SUITE_JOB, "/test-suite@");
 const LEG_SUITE = record(LEG_STEP["with"]);
 
-/** The counts of legs both jobs run on, read out of the `suite` job's condition. */
+/** The counts of legs and the bounds both jobs run on, read out of the `suite` job's condition. */
 const LEGS_CONDITION =
-  /^contains\(fromJSON\('(\[[\d,]*\])'\), inputs\.test-shards\) && !inputs\.mutation-lane$/u;
+  /^contains\(fromJSON\('(\[[\d,]*\])'\), inputs\.test-shards\) && contains\(fromJSON\('(\[[\d,]*\])'\), inputs\['static-timeout-minutes'\]\) && !inputs\.mutation-lane$/u;
 
 const TEST_SUITE_ACTION = record(
   Bun.YAML.parse(
@@ -53,11 +53,14 @@ describe("the jobs a run with legs has", () => {
   // And neither the legs nor the test job on a count the static job refuses:
   // a fraction, one above 16, or legs beside the mutation lane. Killed: a
   // condition of `> 1`, which starts the legs on 2.5 and 17.
+  // Nor on a bound the static job refuses: a leg bounded at 0 or -5 still
+  // starts on GitHub. Killed: a condition that reads test-shards alone.
   test("run the suite in the static job at 1 and in the legs from 2 to 16", () => {
     expect(only(STATIC, "/test-suite@")["if"]).toBe("inputs.test-shards == 1");
     const condition = /^\$\{\{ (.*) \}\}$/u.exec(textAt(SUITE_JOB, "if"))?.[1] ?? "";
-    const counts: unknown = JSON.parse(LEGS_CONDITION.exec(condition)?.[1] ?? "null");
-    expect(counts).toEqual(Array.from({ length: 15 }, (_, at) => at + 2));
+    const [, counts, bounds] = LEGS_CONDITION.exec(condition) ?? [];
+    expect(JSON.parse(counts ?? "null")).toEqual(Array.from({ length: 15 }, (_, at) => at + 2));
+    expect(JSON.parse(bounds ?? "null")).toEqual(Array.from({ length: 46 }, (_, at) => at + 15));
     expect(TEST_JOB["if"]).toBe(`\${{ !cancelled() && ${condition} }}`);
   });
 
