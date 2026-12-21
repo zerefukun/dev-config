@@ -28,7 +28,9 @@ importable, so anything a repo imports from this package is an export.
 imports: installing the package puts it in `node_modules/.bin`, and
 `bun run <command>` reaches it with no script of the repo's own. Distinct from
 a gate, since nothing in CI runs it, and from an export, since nothing imports
-it.
+it. `duplicate-code` is the one command whose module is a gate's: it runs the
+duplicate-code gate in a checkout, and CI runs that gate as a step, never the
+command.
 
 **Conformance suite** — an export that registers tests rather than answering
 with problems, because what it grades is a sequence rather than a value. It
@@ -137,6 +139,25 @@ The step after it is the broken step, and the bound it broke is where to start
 looking. A held step is compared only with another of the same measurement: the
 same k6, target, paths, script, steps, hold and bounds. A result records that
 measurement and names its predecessor of it and no other.
+
+**Boot** — one running copy of a checkout's app that `dev-server` started for
+one worktree: its process group, and its own empty Postgres where the recipe
+names one. A boot is built from the files as they were at its `up`, and a
+worktree has at most one. The file in the registry that names a boot is its
+record, which is not request timing's Record.
+
+**Recipe** — how a repo's app is started for a boot: the default export of its
+`dev-server.recipe.ts`, or `bun run dev` where it has none.
+
+**Registry** — the one directory per user that holds every boot's record, log,
+lock, values file and state directory, whatever repository the boot belongs
+to. A boot the registry does not name, or a container whose labels do not name
+the registry, is not the tool's to stop.
+
+**Lease** — how long a boot may sit idle before another worktree's `up` may
+stop it to stay under the machine's cap. Every `dev-server` command about the
+boot's worktree renews it (`status` and `sweep` are about every boot, and renew
+none), and an expired lease stops nothing on its own.
 
 **Route table** — the routes an app serves, named by the app itself as its
 router registered them (`/presets/:id`, not `/presets/42`). Only the router
