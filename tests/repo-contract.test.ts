@@ -110,8 +110,8 @@ describe("repo contract", () => {
   // The key bun reads is `exact`; `saveExact` is a name it ignores. Probed as a
   // matched pair on 1.3.11, 1.4.0 and 1.4.4, HOME neutralised so no user bunfig
   // decides it: `bun add lodash` writes `4.18.1` under `exact = true` on each,
-  // and `^4.18.1` under `saveExact = true` on each — which is what declaring neither does. So the wrong implementation
-  // is the one this replaces: it passed the second tree, whose next `bun add`
+  // and `^4.18.1` under `saveExact = true` on each — which is what declaring
+  // neither does. So the wrong implementation is the one this replaces: it passed the second tree, whose next `bun add`
   // writes a range straight past the release-age window above it.
   test.each([
     ["exact = true", "exact = true\n", []],
@@ -309,8 +309,9 @@ describe("the CI workflow cancels a run a newer push replaced", () => {
   });
 
   // `ci-call` waives the shape of the call into check.yml, and a repo whose CI
-  // is its own jobs still holds a runner with each run a newer push replaced. The wrong implementation
-  // puts the rule among the call's problems, which the exemption drops.
+  // is its own jobs still holds a runner with each run a newer push replaced.
+  // The wrong implementation puts the rule among the call's problems, which
+  // the exemption drops.
   test("ci-call does not waive it", async () => {
     expect(await contract(withConcurrency(""), { exemptions: ["ci-call"] })).toEqual([
       containing(CANCEL),

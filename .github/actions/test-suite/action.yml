@@ -157,10 +157,11 @@ runs:
         # 2026-11-19). A minute is the ceiling wmstcs's wrapper and nfp-elysia's
         # script each chose under that load: a test needing up to 1.8s of CPU
         # passes at a 3% share, and a hung one costs a minute of the job's
-        # fifteen. bun keeps the last --timeout it is given, so this one would
-        # outrank a limit the script states and is left off it; any other
-        # script is a suite command its repo designed, limit included, and gets
-        # nothing. docs/gates/test-suite.md has the rest.
+        # bound, fifteen minutes unless the caller passes
+        # `static-timeout-minutes`. bun keeps the last --timeout it is given,
+        # so this one would outrank a limit the script states and is left off
+        # it; any other script is a suite command its repo designed, limit
+        # included, and gets nothing. docs/gates/test-suite.md has the rest.
         #
         # A spelling this does not know is refused rather than read as "not
         # nightly": the nightly is the run nobody watches, and a typo there is a

@@ -1623,8 +1623,9 @@ suite needs on the host's loopback, which drops the seal, the junit report and
 the two checks over it that refuse a skipped test and an assertion-free one:
 this repo is the one repo not held to them (dev-config#58).
 
-A few cases run the real `sudo`: the sealed lane of `tests/test-suite.test.ts`
-and the cases that read a hidden process. On a machine whose rule is that
+A few cases run the real `sudo`: the sealed lane of `tests/test-suite.test.ts`,
+the cases that read a hidden process, and the dev server's suites on a machine
+whose Docker answers only through `sudo -n docker`. On a machine whose rule is that
 nothing runs under sudo, set `DEV_CONFIG_NO_SUDO=1`, and those cases fail at
 once with a line naming it instead of reaching sudo.
 
@@ -1752,8 +1753,8 @@ whose `runs.using` is `docker`. A server a job needs comes one way, through the
 `services` action, which holds its major, binds `127.0.0.1` on a port the kernel
 picked and pulls no image ("Where it runs"). An action reached as
 `owner/repo@sha` that is itself a Docker action is beyond what a read of this
-repository can see. The one container anywhere in CI is this repo's own suite:
-`tests/dev-server-fixture.ts`, `tests/dev-server-holdings.test.ts` and
+repository can see. The only containers anywhere in CI are this repo's own
+suite's: `tests/dev-server-fixture.ts`, `tests/dev-server-holdings.test.ts` and
 `tests/dev-server-recipe.test.ts` start Postgres containers through the hosted
 runner's Docker inside `ci.yml`'s suite step, to grade the `dev-server`
 command, which starts them on a developer's machine. No calling repo's check
@@ -1930,10 +1931,9 @@ caller's environment:
 - `DATABASE_URL`, only with a database, naming the container this `up` started
   with a password made for this boot;
 - what the recipe's `env` returns;
-- `TMPDIR` and `RUNNER_TRACKING_ID`, where the caller has them. The CI runners
-  set `TMPDIR` so that fixed, shared temp directories are not owned by another
-  user, and GitHub's runner finds a job's leftover processes by
-  `RUNNER_TRACKING_ID`.
+- `TMPDIR` and `RUNNER_TRACKING_ID`, where the caller has them. A machine that
+  points `TMPDIR` somewhere deliberate means every process to see it, and
+  GitHub's runner finds a job's leftover processes by `RUNNER_TRACKING_ID`.
 
 An agent's shell carries tokens and the addresses of live systems, and a boot
 that inherited them could reach a party outside the machine. Since no recipe
@@ -1965,7 +1965,7 @@ The container is `docker run` of the recipe's image, named
 `127.0.0.1` only, on a port Docker picks: Docker's NAT bypasses ufw, so a
 publish on every interface is a database reachable from the internet. It has a
 1 GB memory cap with no swap beyond it, so a boot cannot take the memory the
-live sites run in. Its data is on a 512 MB tmpfs at `/dev-server/pgdata`, a path
+rest of the machine runs on. Its data is on a 512 MB tmpfs at `/dev-server/pgdata`, a path
 of the tool's own handed to the image as `PGDATA`: the images disagree on their
 own default (Postgres 18 moved it, and its entrypoint refuses a mount at 16's),
 and naming the path is what lets one run start every major. Its password is
@@ -2145,9 +2145,9 @@ lock with the record read again there, so a boot mid-`up` is never swept from
 under it. A worktree whose lock is held is mid-command, an `up` for as long as
 two minutes, so `sweep` skips it and names it rather than waiting.
 
-### Upgrading from a release before 0.83.0
+### Upgrading from a release before 0.85.0
 
-0.83.0 replaced the tool's contract, and these changes break a caller of the
+0.85.0 replaced the tool's contract, and these changes break a caller of the
 old one:
 
 - `up` restarts a running boot rather than doing nothing while it answers.
@@ -2239,6 +2239,7 @@ actions/runner-images' `images/ubuntu/Ubuntu2404-Readme.md` (image
 | every job, Playwright under node                 | Node 24, which parses `await using` (the image's default 22 does not) | `actions/setup-node`, from the image's tool cache                                                               |
 | this repo's `bun install` (`re2`)                | `g++`, `make`, `python3`, Node 24's headers                           | the image                                                                                                       |
 | this repo's browser suites                       | Playwright's headless chromium and its libraries                      | `ci.yml`, with `playwright install --with-deps`                                                                 |
+| this repo's dev-server suites                    | Docker, reachable by the job's account, and the pinned Postgres image | the image's Docker; the suites pull the image                                                                   |
 | `build`                                          | the build tool's cache                                                | GitHub's Actions cache, through `actions/cache`                                                                 |
 
 The `services` action refuses a Postgres that is not 16 and a Redis that is not
@@ -2785,8 +2786,9 @@ occurred in 60 days"
 ([events that trigger workflows](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows));
 the same page adds that a fork of a public repository has its scheduled
 workflows disabled by default. Nothing there applies to a private repository,
-and of the repos that call this workflow only `dev-config-db` is public — so for
-every other one the schedule keeps running through however quiet a month gets.
+so a private caller's schedule keeps running through however quiet a month
+gets. This repository is public, so its own nightly in `ci.yml` is the one
+that sixty quiet days disable.
 Re-enabling a disabled one is a button on the workflow's page in the Actions
 tab.
 
@@ -2890,10 +2892,10 @@ exact = true
 
 `exact`, and not `saveExact`: bun reads the first and ignores the second, so a
 repo declaring the second pins nothing while carrying the field that says it
-does. Probed as a matched pair on both ends of the range this fleet runs, with
-`HOME` neutralised so no user bunfig decides it — `bun add lodash` writes
-`4.18.1` under `exact = true` on bun 1.3.11 and 1.4.0, and `^4.18.1` under
-`saveExact = true` on both, exactly as declaring neither does. The repo contract
+does. Probed as a matched pair on bun 1.3.11, 1.4.0 and 1.4.4, the floor the
+repo contract holds a repo to, with `HOME` neutralised so no user bunfig
+decides it — `bun add lodash` writes `4.18.1` under `exact = true` on each, and
+`^4.18.1` under `saveExact = true` on each, exactly as declaring neither does. The repo contract
 grades the key bun actually reads.
 
 A package published minutes ago cannot be installed, so a compromised release

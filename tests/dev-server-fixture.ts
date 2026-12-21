@@ -17,7 +17,7 @@
  * registry's label, which is how disposal finds and removes it.
  */
 import { existsSync } from "node:fs";
-import { chmod, mkdir, readdir, readFile, rm, utimes } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, realpath, rm, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -29,10 +29,13 @@ import {
   PORTS_PER_WORKTREE,
   recordFrom,
   REGISTRY_LABEL,
+  WORKTREE_LABEL,
 } from "../dev-server-derive.ts";
 import { type Files, filesOf } from "../dev-server-registry.ts";
 import { bootId, procStat } from "../file-lock.ts";
+import { must } from "../narrowing.ts";
 import { heard } from "./proc-reading.ts";
+import { forbidSudo } from "./stand-in.ts";
 
 /** The CLI under test, reached the way a consuming repo reaches it. */
 const CLI = join(dirname(import.meta.dir), "dev-server.ts");
@@ -190,6 +193,7 @@ const DOCKER: readonly string[] =
 
 /** `docker <args>`, refusing a failure, with its trimmed stdout. */
 export async function docker(...args: readonly string[]): Promise<string> {
+  if (DOCKER[0] === "sudo") forbidSudo(must(process.env["PATH"]));
   const proc = Bun.spawn([...DOCKER, ...args], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, code] = await Promise.all([
     new Response(proc.stdout).text(),
@@ -252,6 +256,31 @@ export async function testRegistry(): Promise<Registry> {
   };
   await registry.machine({ maxBoots: 8, leaseMinutes: 60 });
   return registry;
+}
+
+/**
+ * Removes every container whose worktree label lies under one of `homes`,
+ * whatever registry it names: what a killed run of this fixture left at the
+ * path the claim now makes this run's. Its registry was a directory of that
+ * run's own, so nothing else ever removes it, and the CLI would refuse the
+ * container as another registry's when this run's worktree takes its name.
+ */
+async function reclaimContainers(homes: ReadonlySet<string>): Promise<void> {
+  const listed = await docker(
+    "ps",
+    "--all",
+    "--no-trunc",
+    "--filter",
+    `label=${WORKTREE_LABEL}`,
+    "--format",
+    `{{.ID}}\t{{.Label "${WORKTREE_LABEL}"}}`,
+  );
+  const left = listed
+    .split("\n")
+    .map((line) => line.split("\t"))
+    .filter(([, worktree = ""]) => [...homes].some((home) => worktree.startsWith(`${home}/`)))
+    .map(([id = ""]) => id);
+  if (left.length > 0) await docker("rm", "--force", "--volumes", ...left);
 }
 
 /** What a fixture repository holds besides its package manifest, and how its CLI is run. */
@@ -392,6 +421,7 @@ export async function scratchRepo(shape: Shape): Promise<Scratch> {
   await rm(home, { recursive: true, force: true });
   const root = join(home, "repo");
   await mkdir(root, { recursive: true });
+  await reclaimContainers(new Set([home, await realpath(home)]));
   await Bun.write(
     join(root, "package.json"),
     `${JSON.stringify({ name, version: "1.0.0", scripts: { dev: "bun dev.ts" } }, null, 2)}\n`,

@@ -23,7 +23,12 @@ jobs:
   check:
     runs-on: ubuntu-24.04
     # The suite's measured time plus one case hung to its bound, so that case is
-    # named before the job is cancelled.
+    # named before the job is cancelled. The green run 50907855208 took 14m07s,
+    # its suite step 12m52s; one case hung to the `test` script's 120s bound
+    # makes 16m07s. A hang in the 300s hooks (invariant sweep, Next.js fixture)
+    # still ends inside the job; one in count-budget's 600s hook, or in
+    # interleaving's 600s case, can run past it, and the job is then cancelled
+    # with nothing named.
     timeout-minutes: 20
 
     steps:
@@ -125,10 +130,8 @@ jobs:
       # this step does keep, and without it the floor above it declares is
       # applied to nothing. docs/gates/test-suite.md.
       #
-      # The dev server's suites start Postgres containers through this runner's
-      # Docker here, from the image tests/dev-server-fixture.ts pins by digest:
-      # the one container in this repo's CI, since lint-workflows refuses one in
-      # every workflow, this one included, and no calling repo's check starts one.
+      # The dev server's suites start Postgres containers here, the only
+      # containers in CI: README, "Gating this repo", says why.
       - run: bun run test --coverage
         env:
           # None has a default, deliberately: the conformance suite flushes

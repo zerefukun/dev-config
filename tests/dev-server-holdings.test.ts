@@ -8,6 +8,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { containerName, DATABASE_DATA } from "../dev-server-derive.ts";
@@ -15,6 +16,7 @@ import { filesOf } from "../dev-server-registry.ts";
 import {
   answers,
   bystander,
+  claimBlocks,
   docker,
   holderOf,
   killBehindItsBack,
@@ -84,8 +86,8 @@ describe("the database container", () => {
     // Invariant 2. The wrong implementations each drop one of these: a
     // container without the registry label is one `sweep` never finds, one on
     // `0.0.0.0` is a database reachable from the internet (Docker's NAT
-    // bypasses ufw), and one without a cap can take the memory the live sites
-    // run in.
+    // bypasses ufw), and one without a cap can take the memory the rest of
+    // the machine runs on.
     await using scratch = await scratchRepo({ files: withDatabase() });
     expect((await scratch.devServer(scratch.root, "up")).code).toBe(0);
     const [id = "no container"] = await scratch.registry.containers();
@@ -470,7 +472,7 @@ describe("the cap and the build lock", () => {
   test("refuses the boot past the cap, naming each holder, and stops none of them", async () => {
     // Invariant 7, one `up` at a time. The wrong implementation counts this
     // repository's boots only, or none: the user then holds as many boots as
-    // agents ask for, and the box swaps beside the live sites.
+    // agents ask for, and the box swaps under everything else it runs.
     await using registry = await testRegistry();
     await registry.machine({ maxBoots: 2, leaseMinutes: 60 });
     await using repos = await three(registry, WITHOUT_DATABASE);
@@ -645,5 +647,26 @@ describe("what the tool may touch", () => {
     expect(refused.code).toBe(1);
     expect(refused.stderr).toContain(other.dir);
     expect(await other.containers()).toEqual([foreign]);
+  });
+});
+
+describe("a run of this suite that was killed", () => {
+  // The wrong implementation reclaims the directory a killed run left and not
+  // its containers, whose registry was that run's own: the next run's worktree
+  // takes the same name, the CLI refuses the leftover as another registry's,
+  // and every database case of that run fails until someone runs `docker rm`.
+  test("leaves no container the next run's worktree is refused over", async () => {
+    await using gone = await testRegistry();
+    const probe = claimBlocks("dev-server-fixture");
+    const { name } = probe;
+    probe[Symbol.dispose]();
+    const root = join(tmpdir(), name, "repo");
+    await impostor(root, { registry: gone.dir, worktree: root });
+
+    await using scratch = await scratchRepo({ files: withDatabase() });
+
+    expect(scratch.name).toBe(name);
+    expect(await gone.containers()).toEqual([]);
+    expect((await scratch.devServer(scratch.root, "up")).code).toBe(0);
   });
 });

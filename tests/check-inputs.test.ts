@@ -367,8 +367,9 @@ describe("what a caller may pass, and what the jobs do with it", () => {
   );
 
   // Wrong implementations: a range that lets 0 or 17 through, which the
-  // legs' matrix has no row for, and a test that reads 2.5 as a number.
-  test.each(["0", "17", "2.5", "-1", "two", ""])(
+  // legs' matrix has no row for, a test that reads 2.5 as a number, and bash
+  // arithmetic reading "017" as octal 15.
+  test.each(["0", "17", "017", "2.5", "-1", "two", ""])(
     "a test-shards of %j is refused",
     async (value) => {
       const { status, output } = await ran(VALIDATION, MONOREPO, {
@@ -439,8 +440,9 @@ describe("the bound of the job that runs the suite", () => {
   });
 
   // Wrong implementation: no guard, so a value outside the range bounds the
-  // whole job, at nothing or past the nightly's hour.
-  test.each(["0", "-5", "14", "61", "20.5"])("a value of %s is refused", async (value) => {
+  // whole job, at nothing or past the nightly's hour; and bash arithmetic
+  // reading "061" as octal 49.
+  test.each(["0", "-5", "14", "61", "061", "20.5"])("a value of %s is refused", async (value) => {
     const { status, output } = await ran(VALIDATION, MONOREPO, {
       ...NOTHING_SET,
       STATIC_TIMEOUT_MINUTES: value,
