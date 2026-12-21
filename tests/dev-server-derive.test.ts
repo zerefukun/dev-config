@@ -55,7 +55,7 @@ describe("the derivation", () => {
     // Blocks then overlap, and the first free port of one branch is the second
     // port of another's — which is how two worktrees end up sharing one.
     for (const branch of ["main", "feat/x", "dev-server", "renovate/oxlint", "w"]) {
-      const base = basePort("@gokayo43/dev-config", named("/w", branch));
+      const base = basePort("@zerefukun/dev-config", named("/w", branch));
       expect(base).toBeGreaterThanOrEqual(PORT_FLOOR);
       expect(base).toBeLessThan(PORT_CEILING);
       expect((base - PORT_FLOOR) % PORTS_PER_WORKTREE).toBe(0);

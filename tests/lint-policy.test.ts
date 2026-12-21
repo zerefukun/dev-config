@@ -40,7 +40,7 @@ const CONSTRUCT =
   "`pre` throws away every generated input that misses its condition, so the property searches " +
   "only what the generator happens to hit. Build the legal input in the generator, never with an " +
   "early `return`, which passes having checked nothing. Where a state matters, give `check` from " +
-  "@gokayo43/dev-config/property a constructed case under `reach`.";
+  "@zerefukun/dev-config/property a constructed case under `reach`.";
 
 /** And what each plugin rule says, which is the rule's own. */
 const MEMOISATION =

@@ -1,6 +1,6 @@
 # The property budget
 
-`@gokayo43/dev-config/property` exports `check`, which is `fc.assert` with
+`@zerefukun/dev-config/property` exports `check`, which is `fc.assert` with
 two things added: the run decides how far every property searches, and a
 property can prove it reaches the states its law depends on.
 
@@ -150,7 +150,7 @@ own:
 `pre` throws away every generated input that misses its condition, so the
 property searches only what the generator happens to hit. Build the legal input
 in the generator, never with an early `return`, which passes having checked
-nothing. Where a state matters, give `check` from @gokayo43/dev-config/property
+nothing. Where a state matters, give `check` from @zerefukun/dev-config/property
 a constructed case under `reach`.
 ```
 

@@ -4,7 +4,7 @@
 a checkout, so a branch learns before it pushes what the gate's step in the
 check workflow would say. It runs the gate's own module, the one the action
 runs, and prints and exits as that step does. Every repository that installs
-`@gokayo43/dev-config` has it:
+`@zerefukun/dev-config` has it:
 
 ```sh
 bun run duplicate-code

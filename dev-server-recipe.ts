@@ -1,6 +1,6 @@
 /**
  * The types a repo writes its `dev-server.recipe.ts` against, and nothing else:
- * `import type { Recipe } from "@gokayo43/dev-config/dev-server"` is erased when
+ * `import type { Recipe } from "@zerefukun/dev-config/dev-server"` is erased when
  * the recipe runs, so the recipe needs nothing of this package at run time, and
  * this module has no value a recipe could import by mistake.
  */

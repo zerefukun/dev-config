@@ -1827,7 +1827,7 @@ A repo says how its app starts in `dev-server.recipe.ts` at its root, whose
 default export is a `Recipe`:
 
 ```ts
-import type { Recipe } from "@gokayo43/dev-config/dev-server";
+import type { Recipe } from "@zerefukun/dev-config/dev-server";
 
 export default {
   prepare: ["bun run db:migrate", "bun run db:seed", "bun run build"],
@@ -1864,7 +1864,7 @@ named. So is what `env` returns, when it is not a plain object (a promise, a
 Map or a class instance), or when one of its variables is not a string, is not
 a variable name, collides with a name the tool sets or passes through, or has a
 value the values file could not hand back unchanged (see The environment). The
-export `@gokayo43/dev-config/dev-server` holds types and nothing else, so a
+export `@zerefukun/dev-config/dev-server` holds types and nothing else, so a
 recipe that imports a value from it fails to type-check rather than at run
 time. The type only helps while the recipe is written, and the check is what
 holds when it is run.
