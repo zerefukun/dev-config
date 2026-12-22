@@ -21,10 +21,13 @@ export const TYPECHECK_LANE = "bun run typecheck";
 const BUN_CHECK: Invoked = { program: "bun", argument: "check", flags: ["--no-script"] };
 
 /**
- * The first Bun whose `bun check` takes `--no-script`. 1.4.3 has the command
- * but not the flag, and hands the flag to the repo's `check` script.
+ * The Bun this dev-config is graded on, so the least a repo it gates may name.
+ * An older Bun's `bun check` is another TypeScript (1.4.4 refuses
+ * `Error.isError`, which 1.5.0 accepts under the same tsconfig), and 1.4.3 has
+ * the command but not `--no-script`, which it hands to the repo's `check`
+ * script.
  */
-const BUN_CHECK_SINCE = "1.4.4";
+const BUN_FLOOR = "1.5.0";
 
 /**
  * `bun` is the exact version `packageManager` pins, or nothing where it pins
@@ -33,10 +36,10 @@ const BUN_CHECK_SINCE = "1.4.4";
  */
 export function checkTypecheck(bun: string | undefined, all: readonly Manifest[]): Problem[] {
   const problems: Problem[] = [];
-  if (bun !== undefined && Bun.semver.order(bun, BUN_CHECK_SINCE) < 0) {
+  if (bun !== undefined && Bun.semver.order(bun, BUN_FLOOR) < 0) {
     problems.push({
       file: "package.json",
-      message: `packageManager names bun@${bun} — name bun@${BUN_CHECK_SINCE} or later, since the typecheck runs \`bun check --no-script\`, no older Bun has the flag, and setup-bun installs the Bun named here`,
+      message: `packageManager names bun@${bun} — name bun@${BUN_FLOOR} or later, since dev-config is graded on that Bun, an older one's \`bun check\` is another TypeScript and before 1.4.4 has no \`--no-script\`, and setup-bun installs the Bun named here`,
     });
   }
   if (!runsProgram(TYPECHECK_LANE, BUN_CHECK, all)) {

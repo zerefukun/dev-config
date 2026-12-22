@@ -316,8 +316,8 @@ async function checkBunfig(root: string): Promise<Problem[]> {
   }
   problems.push(...checkReleaseAgeExcludes(install["minimumReleaseAgeExcludes"]));
   // `exact`, and not `saveExact`, because `saveExact` is a key bun does not
-  // read. Probed as a matched pair on bun 1.3.11, 1.4.0 and 1.4.4, the floor
-  // the contract holds a repo to — `bun add lodash` under each key alone, HOME
+  // read. Probed as a matched pair on bun 1.3.11, 1.4.0, 1.4.4 and 1.5.0, the
+  // floor the contract holds a repo to — `bun add lodash` under each key alone, HOME
   // neutralised so no user bunfig decides it: `exact = true` writes `4.18.1` on
   // each, and `saveExact = true` writes `^4.18.1` on each, exactly as declaring
   // neither does. A gate asking for the second was asking for a line that pins nothing,

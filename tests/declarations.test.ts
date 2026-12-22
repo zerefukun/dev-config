@@ -7,18 +7,18 @@ import { byFile, lintAt } from "./lint-fixture.ts";
 import { materialise, type Tree } from "./tree.ts";
 
 /**
- * The two declaration files, each graded in a consumer's shape: the package
- * installed as `@zerefukun/dev-config` with only the files a declaration reaches,
- * this repo's own install beside it for `@types/bun`, `@types/react` and
+ * The declaration file, graded in a consumer's shape: the package installed as
+ * `@zerefukun/dev-config` with only the files the declaration reaches, this
+ * repo's own install beside it for `@types/bun`, `@types/react` and
  * `oxlint-tsgolint`, and the declaration named in the consumer's own `types` by
  * its export, which is the one line README tells a repo to write. The
  * consumer's `exclude` carries `node_modules`, so a declaration reached through
- * `include` instead would be dropped here as it is in a repo.
+ * `include` instead would be dropped here as it is in a repo. What the lint base
+ * promises about awaited assertions is graded in the same shape, on `bun` alone.
  */
 
 const REPO = dirname(import.meta.dir);
-const SHIPPED = ["package.json", "bun-test.d.ts", "css-custom-properties.d.ts"];
-const BUN_TEST = "@zerefukun/dev-config/bun-test";
+const SHIPPED = ["package.json", "css-custom-properties.d.ts"];
 const CSS = "@zerefukun/dev-config/css-custom-properties";
 
 /** A consumer's program over `tree`, with `types` as its own `compilerOptions.types`. */
@@ -104,7 +104,11 @@ export const panel: CSSProperties = { "--panel-width": { px: 1 } };
   });
 });
 
-describe("bun-test", () => {
+// bun-types types a matcher reached through `.resolves` or `.rejects` as
+// awaitable, so `typescript/await-thenable` accepts the await every such case
+// owes, `typescript/no-floating-promises` reports a missing one, and an await of
+// anything else is still refused.
+describe("awaited assertions under bun-types", () => {
   /** One case per file, each the body of a `test` in a bun:test suite. */
   const body = (statement: string): string => `import { expect, test } from "bun:test";
 const settled = Promise.resolve(1);
@@ -115,7 +119,7 @@ test("case", async () => {
 });
 `;
 
-  /** The awaits the declaration exists to allow. */
+  /** The awaits every case on a promise owes. */
   const AWAITED = {
     "resolves.toBe": "await expect(settled).resolves.toBe(1);",
     "resolves.toMatchObject":
@@ -153,62 +157,50 @@ test("case", async () => {
     ),
   };
 
-  /** What each case's file draws, one oxlint run per program, started by whichever case reads it first. */
+  /** What each case's file draws, from one oxlint run started by whichever case reads it first. */
   const AWAIT_THENABLE = "typescript(await-thenable)";
-  const runs = new Map<string, Promise<ReadonlyMap<string, readonly string[]>>>();
-  const drawn = async (types: readonly string[], name: string): Promise<readonly string[]> => {
-    const key = types.join(",");
-    let run = runs.get(key);
-    if (run === undefined) {
-      run = (async () => {
-        const grouped = byFile(await lintAt(await installed(TREE, types)));
-        const codes = new Map(
-          [...grouped].map(([path, found]) => [path, found.map(({ code }) => code)]),
-        );
-        // A program the type-aware pass could not build draws nothing at all,
-        // which every "draws nothing" case would read as a pass. The pointless
-        // awaits are pointless under either program, so a run that missed one
-        // of them graded nothing.
-        const unread = Object.keys(POINTLESS).filter(
-          (pointless) => !(codes.get(file(pointless)) ?? []).includes(AWAIT_THENABLE),
-        );
-        if (unread.length > 0) {
-          throw new Error(`the type-aware run under types ${key} missed: ${unread.join(", ")}`);
-        }
-        return codes;
-      })();
-      runs.set(key, run);
-    }
+  let run: Promise<ReadonlyMap<string, readonly string[]>> | undefined;
+  const drawn = async (name: string): Promise<readonly string[]> => {
+    run ??= (async () => {
+      const grouped = byFile(await lintAt(await installed(TREE, ["bun"])));
+      const codes = new Map(
+        [...grouped].map(([path, found]) => [path, found.map(({ code }) => code)]),
+      );
+      // A program the type-aware pass could not build draws nothing at all,
+      // which every "draws nothing" case would read as a pass, so a run that
+      // missed one of the pointless awaits graded nothing.
+      const unread = Object.keys(POINTLESS).filter(
+        (pointless) => !(codes.get(file(pointless)) ?? []).includes(AWAIT_THENABLE),
+      );
+      if (unread.length > 0) {
+        throw new Error(`the type-aware run missed: ${unread.join(", ")}`);
+      }
+      return codes;
+    })();
     return (await run).get(file(name)) ?? [];
   };
 
-  const WITH = ["bun", BUN_TEST];
-  const WITHOUT = ["bun"];
-
   for (const name of Object.keys(AWAITED)) {
-    test(`an awaited ${name} draws nothing with the declaration`, async () => {
-      expect(await drawn(WITH, name)).toEqual([]);
-    });
-    test(`an awaited ${name} draws await-thenable without it`, async () => {
-      expect(await drawn(WITHOUT, name)).toEqual([AWAIT_THENABLE]);
+    test(`an awaited ${name} draws nothing`, async () => {
+      expect(await drawn(name)).toEqual([]);
     });
   }
 
   for (const name of Object.keys(POINTLESS)) {
-    test(`${name} awaited still draws await-thenable with the declaration`, async () => {
-      expect(await drawn(WITH, name)).toEqual([AWAIT_THENABLE]);
+    test(`${name} awaited still draws await-thenable`, async () => {
+      expect(await drawn(name)).toEqual([AWAIT_THENABLE]);
     });
   }
 
   for (const name of Object.keys(FLOATING)) {
-    test(`${name} draws no-floating-promises with the declaration`, async () => {
-      expect(await drawn(WITH, name)).toEqual(["typescript(no-floating-promises)"]);
+    test(`${name} draws no-floating-promises`, async () => {
+      expect(await drawn(name)).toEqual(["typescript(no-floating-promises)"]);
     });
   }
 
-  // The argument check survives: an escape-hatch overload read in place of the
-  // matcher's own would accept any argument and leave this program clean.
-  test("a matcher's argument is still checked through resolves, and the declaration checks without skipLibCheck", async () => {
+  // An escape-hatch overload read in place of the matcher's own would accept
+  // any argument and leave this program clean.
+  test("a matcher's argument is still checked through resolves", async () => {
     const program: Tree = {
       "argument.test.ts": `import { expect, test } from "bun:test";
 test("case", async () => {
@@ -216,7 +208,7 @@ test("case", async () => {
 });
 `,
     };
-    expect(await typeErrors(await installed(program, WITH, false))).toEqual([
+    expect(await typeErrors(await installed(program, ["bun"]))).toEqual([
       "argument.test.ts: TS2769",
     ]);
   });

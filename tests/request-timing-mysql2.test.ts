@@ -169,7 +169,7 @@ describe("the mysql2 connector", () => {
     [
       "streamed rows: the checkout alone, the rows read with the code's own time",
       async (pool) => {
-        for await (const row of drizzle(pool).select().from(presets).iterator()) void row;
+        for await (const _row of drizzle(pool).select().from(presets).iterator());
       },
       1,
     ],

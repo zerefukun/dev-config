@@ -7,7 +7,7 @@ fail — it stops existing. `repo-contract` reads them and says so.
 
 | Fact                                                                                                                                                                     | Why it is load-bearing                                                                                                                                                                    |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `packageManager` reads `bun@<version>`, one exact version, 1.4.4 or later                                                                                                | `setup-bun` takes the runner's Bun from it, so CI and the dev machine cannot drift, and `bun check --no-script` needs 1.4.4, the release that added the flag                              |
+| `packageManager` reads `bun@<version>`, one exact version, 1.5.0 or later                                                                                                | `setup-bun` takes the runner's Bun from it, so CI and the dev machine cannot drift, and 1.5.0 is the Bun dev-config is graded on: an older `bun check` is another TypeScript              |
 | No `package-lock.json` / `pnpm-lock.yaml` / `yarn.lock`                                                                                                                  | a second lockfile installs a second dependency tree                                                                                                                                       |
 | Every spec outside `peerDependencies` resolves to one thing                                                                                                              | a lockfile refresh must not be able to change what is installed                                                                                                                           |
 | Every `peerDependencies` range refuses some version                                                                                                                      | a range that accepts everything says what declaring no peer says, and `bun add` writes one                                                                                                |
@@ -58,8 +58,8 @@ loudly: that repo passes this gate, reports a floor, and is graded by nothing.
 instead.
 
 **The pin is `exact`, and `saveExact` is not a spelling of it.** Bun reads the
-first and ignores the second — probed as a matched pair on 1.3.11, 1.4.0 and
-1.4.4, the floor this contract holds a repo to, with `HOME` neutralised so no
+first and ignores the second — probed as a matched pair on 1.3.11, 1.4.0, 1.4.4
+and 1.5.0, the floor this contract holds a repo to, with `HOME` neutralised so no
 user bunfig decides it: `bun add lodash` writes `4.18.1` under `exact = true` on
 each, and `^4.18.1` under `saveExact = true` on each, which is exactly what declaring
 neither does. A gate asking for the second was asking for a line that pins

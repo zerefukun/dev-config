@@ -41,7 +41,7 @@ const [stdout, stderr, code] = await Promise.all([
 ]);
 process.stdout.write(`${JSON.stringify({ code, stdout, stderr })}\n`);
 
-for await (const chunk of Bun.stdin.stream()) void chunk;
+for await (const _chunk of Bun.stdin.stream());
 // Every adopted child that has died, and none that still runs: those go on to
 // whatever adopts them next when this exits.
 while (libc.symbols.waitpid(-1, null, WNOHANG) > 0);
