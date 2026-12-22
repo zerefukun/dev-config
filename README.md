@@ -80,7 +80,6 @@ through `files` and `exports`, and each has a page of its own:
 | [`response-schema`](docs/exports/response-schema.md)              | the API's own suite                     | every Elysia route declares a `response` schema, or is a named skip                                                                                      |
 | [`characterization-net`](docs/exports/characterization-net.md)    | a golden suite and its updater          | the harness rules that keep a large golden net honest                                                                                                    |
 | [`narrowing`](docs/exports/narrowing.md)                          | any suite or spec                       | `only`, `nth`, `must` and `rejectionOf`: a value the compiler could not prove present, or a throw naming what was found                                  |
-| [`bun-test`](docs/exports/bun-test.md)                            | `compilerOptions.types`                 | `.resolves` and `.rejects` chains typed as promises, so an await of one passes `await-thenable` and a missing one is reported                            |
 | [`css-custom-properties`](docs/exports/css-custom-properties.md)  | `compilerOptions.types`                 | any `--name` as a key of React's `CSSProperties`, so a runtime value reaches `style` without a cast                                                      |
 
 No specifier carries an extension, and what one resolves to is this package's
@@ -94,15 +93,15 @@ fresh build by `tests/dist.test.ts` — and the others ship their source.
 `tsdown.config.ts` has why those and no others. Either way the `.ts` files
 stay the sources.
 
-The last two are type declarations, which a repo names in its own
-`tsconfig.json` rather than imports. They go in `types`, since an entry there is
+The last is a type declaration, which a repo names in its own
+`tsconfig.json` rather than imports. It goes in `types`, since an entry there is
 loaded whatever the repo's `include` says, while an `include` entry into
 `node_modules` is dropped by `exclude: ["node_modules"]`. Setting `types` at all
 stops TypeScript loading every `@types` package by default, so the list names
 each one the repo uses:
 
 ```jsonc
-"types": ["bun", "@zerefukun/dev-config/bun-test", "@zerefukun/dev-config/css-custom-properties"]
+"types": ["bun", "@zerefukun/dev-config/css-custom-properties"]
 ```
 
 and `narrowing` is one import:
@@ -138,9 +137,13 @@ reports what `tsc` reports. A repo's `typecheck` script is `bun check
 and that script runs `typecheck`. The flag arrived in Bun 1.4.4, a release after
 the command, and 1.4.3 hands it to the `check` script instead. So a repo
 installs no `typescript` to type-check, and the repo contract holds the script
-and a `packageManager` of `bun@1.4.4` or later. A repo adds `typescript` only
+and a `packageManager` of `bun@1.5.0` or later, the Bun this repo is graded on,
+whose `bun check` follows TypeScript 7.1. A repo adds `typescript` only
 for a tool that calls its API; this one does, because tsdown's declaration pass
-builds the `.d.ts` files in `dist/` with it.
+builds the `.d.ts` files in `dist/` with it. Its `typescript` and
+`oxlint-tsgolint`, whose type-aware lint carries a checker of its own, share
+the minor `bun check` follows, so the lint and the type-check read one
+TypeScript.
 
 A repo whose types are partly generated runs the generator inside `typecheck`,
 ahead of the checker, because `bun check` checks only the files on disk. For
@@ -208,6 +211,19 @@ binding is two diagnostics with two different suppression syntaxes.
 
 `skipLibCheck` is on: the dependency trees here are large and third-party `.d.ts`
 noise is not this project's bug to fix.
+
+### Upgrading from a release before 0.86.0
+
+0.86.0 moved the floor to Bun 1.5.0 and deleted the `bun-test` declaration, so a
+repo moving its pin across it changes three lines:
+
+- `packageManager` names `bun@1.5.0` or later, which the repo contract refuses
+  otherwise.
+- `@types/bun` moves to the same version. Its bun-types type `.resolves` and
+  `.rejects` chains as awaitable; a repo that leaves it behind sees
+  `typescript/await-thenable` on every awaited `.resolves` and `.rejects`.
+- `@zerefukun/dev-config/bun-test` comes out of `types` in `tsconfig.json`,
+  since the package no longer ships it.
 
 ## oxlint
 
@@ -2892,8 +2908,8 @@ exact = true
 
 `exact`, and not `saveExact`: bun reads the first and ignores the second, so a
 repo declaring the second pins nothing while carrying the field that says it
-does. Probed as a matched pair on bun 1.3.11, 1.4.0 and 1.4.4, the floor the
-repo contract holds a repo to, with `HOME` neutralised so no user bunfig
+does. Probed as a matched pair on bun 1.3.11, 1.4.0, 1.4.4 and 1.5.0, the floor
+the repo contract holds a repo to, with `HOME` neutralised so no user bunfig
 decides it — `bun add lodash` writes `4.18.1` under `exact = true` on each, and
 `^4.18.1` under `saveExact = true` on each, exactly as declaring neither does. The repo contract
 grades the key bun actually reads.

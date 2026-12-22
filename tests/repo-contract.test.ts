@@ -108,7 +108,7 @@ describe("repo contract", () => {
   });
 
   // The key bun reads is `exact`; `saveExact` is a name it ignores. Probed as a
-  // matched pair on 1.3.11, 1.4.0 and 1.4.4, HOME neutralised so no user bunfig
+  // matched pair on 1.3.11, 1.4.0, 1.4.4 and 1.5.0, HOME neutralised so no user bunfig
   // decides it: `bun add lodash` writes `4.18.1` under `exact = true` on each,
   // and `^4.18.1` under `saveExact = true` on each — which is what declaring
   // neither does. So the wrong implementation is the one this replaces: it passed the second tree, whose next `bun add`

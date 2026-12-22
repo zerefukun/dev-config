@@ -473,7 +473,7 @@ async function renamed(from, to) {
 * that at the recheck and moves nothing.
 */
 async function takeOver(path, dead, patienceMs, between, me) {
-	await using held = await acquire(`${path}.${createHash("sha256").update(dead).digest("hex").slice(0, 16)}${CLAIM}`, patienceMs, between, me);
+	await using _held = await acquire(`${path}.${createHash("sha256").update(dead).digest("hex").slice(0, 16)}${CLAIM}`, patienceMs, between, me);
 	await between("recheck", path);
 	if (await textAt(path) !== dead) return;
 	const aside = `${own(path)}.moved`;
@@ -963,7 +963,7 @@ function writing() {
 const WRITING = writing();
 /** What the test's run owes, decided once it has finished: problems to fail it with, if any. */
 async function verdict(measured, running, path, where) {
-	await using held = WRITING ? await lock(`${path}.lock`, LOCK_PATIENCE_MS) : null;
+	await using _held = WRITING ? await lock(`${path}.lock`, LOCK_PATIENCE_MS) : null;
 	const file = await ceilingsAt(path);
 	const stored = entryIn(file, where.key, `${where.ceilings} › ${JSON.stringify(where.key)}`);
 	if (stored?.kind === "hand edited") return [handEdited(where)];

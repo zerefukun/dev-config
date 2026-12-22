@@ -29,7 +29,9 @@
  * framework, and the kit's Effect check `effect`, as types alone; should one
  * of them import it at runtime, that import stays an import in `dist/`, where
  * `tests/request-timing-conformance-effect.test.ts` reads it, rather than
- * becoming a second copy of the package inside the file.
+ * becoming a second copy of the package inside the file. The pattern passes
+ * over a drive letter because on Windows the build hands it this repo's own
+ * modules as resolved paths (`C:\…\narrowing.ts`), which are no package.
  *
  * `deps.dts.neverBundle` because the declaration pass resolves a type it is
  * handed rather than leaving it to the peer: without it `@playwright/test`'s
@@ -56,5 +58,5 @@ export default defineConfig({
   ],
   platform: "neutral",
   dts: true,
-  deps: { neverBundle: [/^[^./]/], dts: { neverBundle: true } },
+  deps: { neverBundle: [/^(?![A-Za-z]:[\\/])[^./]/], dts: { neverBundle: true } },
 });

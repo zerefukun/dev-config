@@ -215,11 +215,15 @@ export function presetServer(adoption: Adoption) {
     },
   });
   return {
-    drive: async () => void (await (await fetch(new URL("/presets/42", server.url))).text()),
+    drive: async () => {
+      await (await fetch(new URL("/presets/42", server.url))).text();
+    },
     next: sink.next,
     sentinel: {
       operation: SENTINEL,
-      drive: async () => void (await (await fetch(new URL(SENTINEL, server.url))).text()),
+      drive: async () => {
+        await (await fetch(new URL(SENTINEL, server.url))).text();
+      },
     },
     [Symbol.asyncDispose]: () => server.stop(true),
   };
