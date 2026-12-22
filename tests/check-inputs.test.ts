@@ -1,18 +1,22 @@
 import { describe, expect, test } from "bun:test";
+import { chmod } from "node:fs/promises";
+import { join } from "node:path";
 
 import { type ConfigObject, isList, record } from "../.github/actions/_lib/gate.ts";
 import { TYPECHECK_LANE } from "../.github/actions/repo-contract/typecheck.ts";
+import { nth, only } from "../narrowing.ts";
 import {
   DATABASE_JOB,
   INPUTS,
+  JOBS,
+  NIGHTLY_INPUTS,
+  NIGHTLY_JOBS,
   ran,
   scriptOf,
   STATIC,
-  SUITE_JOB,
-  TEST_JOB,
   textAt,
 } from "./check-workflow.ts";
-import type { Tree } from "./tree.ts";
+import { scratch, type Tree } from "./tree.ts";
 
 /**
  * The step of check.yml that refuses the inputs a caller cannot have meant:
@@ -86,8 +90,11 @@ const NOTHING_SET = {
   BUILD: "false",
   BUILD_CACHE: "",
   AFFECTED: "false",
-  TEST_SHARDS: "1",
   STATIC_TIMEOUT_MINUTES: "15",
+  RUNNER: "",
+  SETUP_COMMAND: "",
+  SEAL_SETUP: "false",
+  TEST_NETWORK: "",
 };
 
 /** The rows of README's input table, by the input each names. */
@@ -305,11 +312,44 @@ describe("what a caller may pass, and what the jobs do with it", () => {
     expect(DATABASE_JOB["if"]).toBe("inputs.database == 'postgres'");
   });
 
-  // The boot gate's app gets a port picked by the kernel: 3000 is the framework
-  // default, so it is exactly the port something else in the job, or on a
-  // developer's machine running the gate by hand, may already hold. The wrong
-  // implementation is the one that shipped: a health-url default that still
-  // says 3000. Read through `format(...)` rather than by
+  // Every address this job hands out is a port the daemon assigned, never a
+  // number written here. A fixed one is two failures at once on a self-hosted
+  // runner: `5432:5432` binds 0.0.0.0, which Docker's DNAT then answers on the
+  // box's public address, and no two overlapping jobs can both hold it. The
+  // wrong implementation is the readable one — a service published on its own
+  // port and a URL naming it — so the case reads both halves rather than the
+  // service alone, which would pass on a job that published ephemerally and
+  // then built its URL from 5432 anyway.
+  test("the services publish on loopback, on ports nothing else can be holding", () => {
+    const services = record(DATABASE_JOB["services"]);
+    for (const [name, port] of [
+      ["postgres", "5432"],
+      ["redis", "6379"],
+    ]) {
+      const published = record(services[name ?? ""])["ports"];
+      expect(isList(published) ? published : []).toEqual([`127.0.0.1::${port}`]);
+    }
+    // Read off the step that writes them, not the job's `env:` — the `job`
+    // context is out of reach there, and a workflow reading it there is
+    // refused whole before any job starts (v0.55.1 shipped that way).
+    const steps = DATABASE_JOB["steps"];
+    const naming = (isList(steps) ? steps : [])
+      .map((step) => record(step))
+      .find(
+        (step) => typeof step["name"] === "string" && step["name"].startsWith("Allocate a port"),
+      );
+    const environment = record(naming?.["env"]);
+    expect(environment["DATABASE_URL"]).toContain("job.services.postgres.ports['5432']");
+    expect(environment["REDIS_URL"]).toContain("job.services.redis.ports['6379']");
+    expect(String(naming?.["run"])).toContain("DATABASE_URL=%s");
+  });
+
+  // The boot gate's app gets a port picked by the kernel, for the second half
+  // of the same reason: 3000 is the framework default, so it is exactly the
+  // port a shared box has already given to something else — on this one, to a
+  // deployed API — and two of these jobs would collide on it as surely as on a
+  // fixed 5432. The wrong implementation is the one that shipped: a health-url
+  // default that still says 3000. Read through `format(...)` rather than by
   // searching for the absence of "3000", since a case that only asserted the
   // absence would pass on a default that had been deleted rather than moved.
   test("the boot gate polls the port the job allocated, not a default 3000", () => {
@@ -366,43 +406,6 @@ describe("what a caller may pass, and what the jobs do with it", () => {
     },
   );
 
-  // Wrong implementations: a range that lets 0 or 17 through, which the
-  // legs' matrix has no row for, a test that reads 2.5 as a number, and bash
-  // arithmetic reading "017" as octal 15.
-  test.each(["0", "17", "017", "2.5", "-1", "two", ""])(
-    "a test-shards of %j is refused",
-    async (value) => {
-      const { status, output } = await ran(VALIDATION, MONOREPO, {
-        ...NOTHING_SET,
-        TEST_SHARDS: value,
-      });
-      expect(output).toContain(`::error::test-shards reads "${value}"`);
-      expect(status).not.toBe(0);
-    },
-  );
-
-  test.each(["1", "2", "16"])("a test-shards of %j passes", async (value) => {
-    expect(await ran(VALIDATION, MONOREPO, { ...NOTHING_SET, TEST_SHARDS: value })).toMatchObject({
-      status: 0,
-    });
-  });
-
-  // The lane grades the suite in the job that ran it whole, which a run with
-  // legs has none of.
-  test("the mutation lane beside legs is refused, and passes beside one job", async () => {
-    const legs = await ran(VALIDATION, MONOREPO, {
-      ...NOTHING_SET,
-      MUTATION_LANE: "true",
-      TEST_SHARDS: "2",
-    });
-    expect(legs.output).toContain("::error::mutation-lane: true needs test-shards: 1");
-    expect(legs.status).not.toBe(0);
-
-    expect(
-      await ran(VALIDATION, MONOREPO, { ...NOTHING_SET, MUTATION_LANE: "true", TEST_SHARDS: "1" }),
-    ).toMatchObject({ status: 0 });
-  });
-
   // The clean tree for both: each input beside the one it rides on, with the
   // job that runs them asked for.
   test("each of them beside the input it rides on passes", async () => {
@@ -421,7 +424,7 @@ describe("what a caller may pass, and what the jobs do with it", () => {
   });
 });
 
-describe("the bound of the job that runs the suite", () => {
+describe("the static job's bound", () => {
   // A golden, because nothing here evaluates a GitHub expression. The range is
   // not on this line: on GitHub a job bounded at 0 and at -5 still started, and
   // the guard below refused each in seconds, so the guard is the range's one
@@ -440,9 +443,8 @@ describe("the bound of the job that runs the suite", () => {
   });
 
   // Wrong implementation: no guard, so a value outside the range bounds the
-  // whole job, at nothing or past the nightly's hour; and bash arithmetic
-  // reading "061" as octal 49.
-  test.each(["0", "-5", "14", "61", "061", "20.5"])("a value of %s is refused", async (value) => {
+  // whole job, at nothing or past the nightly's hour.
+  test.each(["0", "-5", "14", "61", "20.5"])("a value of %s is refused", async (value) => {
     const { status, output } = await ran(VALIDATION, MONOREPO, {
       ...NOTHING_SET,
       STATIC_TIMEOUT_MINUTES: value,
@@ -460,9 +462,339 @@ describe("the bound of the job that runs the suite", () => {
   });
 });
 
+describe("the runner a caller names, and its machine setup", () => {
+  const EVERY_JOB = [
+    ...Object.entries(JOBS).map(([id, job]) => [`check.yml's ${id}`, record(job)] as const),
+    ...Object.entries(NIGHTLY_JOBS).map(
+      ([id, job]) => [`nightly-issue.yml's ${id}`, record(job)] as const,
+    ),
+  ];
+
+  /** Every step of every job of check.yml, with the job it sits in and its place there. */
+  const PLACED = Object.entries(JOBS).flatMap(([id, job]) => {
+    const steps = record(job)["steps"];
+    return (isList(steps) ? [...steps] : []).map((step, at) => ({ id, at, step: record(step) }));
+  });
+  /**
+   * Every step that runs the caller's setup command, found by what it reads
+   * rather than by its name, so a copy under another name is counted too. The
+   * guard reads the input as well, and is the one step that only refuses it.
+   */
+  const SETUPS = PLACED.filter(
+    ({ step }) => JSON.stringify(step).includes("setup-command") && scriptOf(step) !== VALIDATION,
+  );
+  const usesAction = (step: ConfigObject, action: string): boolean =>
+    textAt(step, "uses").startsWith(`zerefukun/dev-config/.github/actions/${action}@`);
+
+  // A golden, because nothing here evaluates a GitHub expression. The wrong
+  // implementation is one job left on the literal labels, which puts that job
+  // on the fleet's runners while the rest run on the caller's.
+  test.each(EVERY_JOB)("%s runs on the caller's runner, else the fleet's", (_, job) => {
+    expect(job["runs-on"]).toBe(`\${{ inputs.runner || fromJSON('["self-hosted","linux"]') }}`);
+  });
+
+  // An input that carried a default would put every caller on that label.
+  test.each([
+    ["check.yml's runner", INPUTS["runner"]],
+    ["check.yml's setup-command", INPUTS["setup-command"]],
+    ["nightly-issue.yml's runner", NIGHTLY_INPUTS["runner"]],
+  ])("%s is a string declared empty", (_, input) => {
+    expect(record(input)).toMatchObject({ type: "string", default: "" });
+  });
+
+  // Wrong implementations: the step placed after the install, which then finds
+  // no system library, or ahead of the gates that read the tree without running
+  // it, which would run the caller's command before them; or a copy in the
+  // database job, under any name.
+  test("the setup step is the static job's alone, just before the install and after the read-only gates", () => {
+    expect(SETUPS.map(({ id }) => id)).toEqual(["static"]);
+    const { at } = only(SETUPS);
+    const statics = PLACED.filter(({ id }) => id === "static");
+    expect(usesAction(nth(statics, at + 1).step, "install")).toBe(true);
+    for (const gate of [
+      "secret-scan",
+      "repo-contract",
+      "stack-gate",
+      "lint-workflows",
+      "suppression-hygiene",
+      "duplicate-code",
+      "shell-scripts",
+      "compose-lint",
+    ]) {
+      const gateAt = statics.findIndex(({ step }) => usesAction(step, gate));
+      expect([gate, gateAt >= 0 && gateAt < at]).toEqual([gate, true]);
+    }
+  });
+
+  // Skipped when unset, so a caller passing nothing runs nothing new; bounded;
+  // never allowed to fail quietly; handed the command and nothing else, as
+  // data rather than spliced into the script.
+  test("the setup step runs only when asked, bounded, failing loudly, with the command as data", () => {
+    const { step } = only(SETUPS);
+    expect(step["if"]).toBe("inputs['setup-command'] != ''");
+    expect(step["timeout-minutes"]).toBe(5);
+    expect(step["continue-on-error"]).toBeUndefined();
+    expect(record(step["env"])).toEqual({ SETUP_COMMAND: "${{ inputs['setup-command'] }}" });
+    expect(scriptOf(step)).not.toContain("${{");
+  });
+
+  // Wrong implementation: a multi-line command run without `-e`, whose failing
+  // install line is hidden by a later line that passes.
+  test("a command that fails on any line fails the step there", async () => {
+    const { status, output } = await ran(
+      scriptOf(only(SETUPS).step),
+      {},
+      { SETUP_COMMAND: "echo before\nfalse\necho after" },
+    );
+    expect(output).toContain("before");
+    expect(output).not.toContain("after");
+    expect(status).not.toBe(0);
+  });
+
+  /**
+   * The inputs for a machine the caller provisions, each with the variable
+   * the guard reads it from, named by the helper's calls themselves, as
+   * `GUARDED` is. `true` is a value that says the caller set either: a command
+   * for `setup-command`, the word for the boolean `seal-setup`.
+   */
+  const OWN_RUNNER = [
+    ...VALIDATION.matchAll(/^\s*needs_own_runner ("[^"]+"|\S+) "\$\{?([A-Z_]+)/gmu),
+  ].map(([, name, variable]) => [(name ?? "").replaceAll('"', ""), variable ?? ""] as const);
+
+  test("the suite found the inputs the runner rule refuses", () => {
+    expect(OWN_RUNNER).toEqual([
+      ["setup-command", "SETUP_COMMAND"],
+      ["seal-setup: true", "SEAL_SETUP"],
+    ]);
+  });
+
+  // Wrong implementations: no guard, so what is meant for an empty machine
+  // runs on the fleet's shared one, where a job has no sudo and the operator
+  // owns what is installed; a guard that reads only an empty runner, which a
+  // caller naming one of the labels the fleet's runners carry walks past; and
+  // a guard that reads one of the inputs alone. GitHub matches labels without
+  // regard to case, so the guard does too.
+  test.each(
+    OWN_RUNNER.flatMap(([name, variable]) =>
+      ["", "self-hosted", "Linux", "X64"].map((runner) => [name, runner, variable] as const),
+    ),
+  )("%s on the fleet's runners (runner %j) is refused", async (name, runner, variable) => {
+    const { status, output } = await ran(VALIDATION, MONOREPO, {
+      ...NOTHING_SET,
+      RUNNER: runner,
+      [variable]: "true",
+    });
+    expect(output).toContain(
+      `::error::${name} needs a runner other than the fleet's own — runner reads "${runner}"`,
+    );
+    expect(status).not.toBe(0);
+  });
+
+  // ...and its other half: a guard that refused the input everywhere would
+  // refuse the caller it exists for.
+  test.each(OWN_RUNNER)("%s on a runner the caller names passes", async (_, variable) => {
+    expect(
+      await ran(VALIDATION, MONOREPO, {
+        ...NOTHING_SET,
+        RUNNER: "ubicloud-standard-4",
+        [variable]: "true",
+      }),
+    ).toMatchObject({ status: 0 });
+  });
+
+  // A runner on its own needs nothing beside it: a guard that read `runner` as
+  // needing a setup command would refuse every caller whose machine already
+  // holds what its suite needs.
+  test("a runner the caller names with no setup command passes", async () => {
+    expect(
+      await ran(VALIDATION, MONOREPO, { ...NOTHING_SET, RUNNER: "ubicloud-standard-4" }),
+    ).toMatchObject({ status: 0 });
+  });
+
+  test("the guard step is handed every input the runner rules read", () => {
+    const guard = only(STEPS.map(record).filter((step) => scriptOf(step) === VALIDATION));
+    expect(record(guard["env"])).toMatchObject({
+      RUNNER: "${{ inputs.runner }}",
+      SETUP_COMMAND: "${{ inputs['setup-command'] }}",
+      SEAL_SETUP: "${{ inputs['seal-setup'] }}",
+      TEST_NETWORK: "${{ inputs['test-network'] }}",
+    });
+  });
+
+  /**
+   * Every step that loads the seal's AppArmor profile, found by what it runs
+   * rather than by its name, so a copy under another name or in another job is
+   * counted too.
+   */
+  const SEALS = PLACED.filter(({ step }) => scriptOf(step).includes("apparmor_parser"));
+
+  // Off unless asked: a caller passing nothing runs exactly what it ran before.
+  test("check.yml's seal-setup is a boolean declared false", () => {
+    expect(record(INPUTS["seal-setup"])).toMatchObject({ type: "boolean", default: false });
+  });
+
+  // Wrong implementations: the step after the caller's setup, whose command
+  // then finds no bwrap, or after the install; or a copy in the database job,
+  // which runs no sealed suite.
+  test("the seal's setup is the static job's alone, directly before the caller's setup", () => {
+    expect(SEALS.map(({ id }) => id)).toEqual(["static"]);
+    expect(only(SEALS).at).toBe(only(SETUPS).at - 1);
+  });
+
+  // Skipped unless asked; bounded, since a stuck apt would otherwise spend the
+  // suite's share of the job; and under bash's -e and pipefail, which a bare
+  // `run:` does not set.
+  test("the seal's setup runs only when asked, bounded, failing loudly", () => {
+    const { step } = only(SEALS);
+    expect(step["if"]).toBe("inputs['seal-setup']");
+    expect(step["timeout-minutes"]).toBe(5);
+    expect(step["shell"]).toBe("bash");
+    expect(step["continue-on-error"]).toBeUndefined();
+  });
+
+  /**
+   * The step's script run as `shell: bash` runs it, on a PATH holding nothing
+   * but stand-ins: a `sudo` that logs what it was asked and fails an apt verb
+   * as many times as the case says, with apt's words for a held lock, and a
+   * `sleep` that only logs. The script is first held to name no program by
+   * path, so the real sudo, apt-get and apparmor_parser are out of its reach.
+   */
+  async function sealRun(fails: { update: number; install: number }) {
+    const script = scriptOf(only(SEALS).step);
+    expect(script).not.toMatch(/\/(sudo|apt-get|apparmor_parser|env|sleep|tee)\b/u);
+    const bin = await scratch();
+    const log = join(bin, "calls.log");
+    await Bun.write(
+      join(bin, "sudo"),
+      [
+        "#!/bin/bash",
+        '[ "$1" = -n ] || exit 97',
+        "shift",
+        'echo "$*" >> "$LOG"',
+        'calls=0; [ -f "$LOG.n" ] && read -r calls < "$LOG.n"',
+        'calls=$((calls + 1)); echo "$calls" > "$LOG.n"',
+        '[ "$calls" -le 40 ] || kill -9 "$PPID"',
+        'case " $* " in',
+        '  *" update "*) verb=UPDATE ;;',
+        '  *" install "*) verb=INSTALL ;;',
+        '  *" tee "*) while IFS= read -r _; do :; done; exit 0 ;;',
+        "  *) exit 0 ;;",
+        "esac",
+        'failed=0; [ -f "$LOG.$verb" ] && read -r failed < "$LOG.$verb"',
+        "limit=FAIL_$verb",
+        'if [ "$failed" -lt "${!limit}" ]; then',
+        '  echo $((failed + 1)) > "$LOG.$verb"',
+        '  echo "E: Could not get lock /var/lib/apt/lists/lock" >&2',
+        "  exit 100",
+        "fi",
+        "",
+      ].join("\n"),
+    );
+    await Bun.write(join(bin, "sleep"), '#!/bin/bash\necho "sleep $*" >> "$LOG"\n');
+    await chmod(join(bin, "sudo"), 0o755);
+    await chmod(join(bin, "sleep"), 0o755);
+    const proc = Bun.spawn(["/bin/bash", "-c", `set -eo pipefail\n${script}`], {
+      env: {
+        PATH: bin,
+        LOG: log,
+        FAIL_UPDATE: String(fails.update),
+        FAIL_INSTALL: String(fails.install),
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [out, err] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+    ]);
+    const status = await proc.exited;
+    const calls = (await Bun.file(log).text()).trimEnd().split("\n");
+    return { status, output: out + err, calls };
+  }
+
+  const count = (calls: readonly string[], word: string): number =>
+    calls.filter((call) => call.split(" ").includes(word)).length;
+
+  // Wrong implementation: each apt call tried once, or behind DPkg::Lock::Timeout
+  // alone, which a held lists or archives lock fails at once (apt 2.8.4). Five
+  // tries ten seconds apart fit the step's five minutes beside the work.
+  test("an apt call that fails four times is waited out, and the profile is loaded after", async () => {
+    const { status, calls } = await sealRun({ update: 4, install: 4 });
+    expect(status).toBe(0);
+    expect(count(calls, "update")).toBe(5);
+    expect(count(calls, "install")).toBe(5);
+    expect(calls.filter((call) => call.startsWith("sleep"))).toEqual(
+      Array.from({ length: 8 }, () => "sleep 10"),
+    );
+    expect(calls.slice(-2)).toEqual([
+      "tee /etc/apparmor.d/bwrap",
+      "apparmor_parser -r /etc/apparmor.d/bwrap",
+    ]);
+  });
+
+  // Wrong implementations: a retry with no bound, which spends the step's five
+  // minutes, and one that swallows the last failure, which runs the rest of
+  // the setup on a machine with no bubblewrap and leaves the probe to fail.
+  test("an apt call that fails a fifth time fails the step with apt's words, before the profile", async () => {
+    const { status, output, calls } = await sealRun({ update: 5, install: 0 });
+    expect(status).not.toBe(0);
+    expect(output).toContain("E: Could not get lock /var/lib/apt/lists/lock");
+    expect(count(calls, "update")).toBe(5);
+    expect(calls.join("\n")).not.toMatch(/install|tee|apparmor_parser/u);
+  });
+
+  // Wrong implementation: no guard, so a suite that runs unsealed gets a
+  // machine changed for a seal nothing takes.
+  test("the seal's setup beside a test-network reason is refused", async () => {
+    const { status, output } = await ran(VALIDATION, MONOREPO, {
+      ...NOTHING_SET,
+      RUNNER: "ubicloud-standard-2",
+      SEAL_SETUP: "true",
+      TEST_NETWORK: "calls the vendor's sandbox",
+    });
+    expect(output).toContain("::error::seal-setup: true needs an empty test-network");
+    expect(status).not.toBe(0);
+  });
+
+  // Wrong implementation: the guard reading the raw value, where the
+  // test-suite action trims it first and seals a suite beside spaces alone.
+  test("the seal's setup beside a test-network of spaces alone passes", async () => {
+    expect(
+      await ran(VALIDATION, MONOREPO, {
+        ...NOTHING_SET,
+        RUNNER: "ubicloud-standard-2",
+        SEAL_SETUP: "true",
+        TEST_NETWORK: "   ",
+      }),
+    ).toMatchObject({ status: 0 });
+  });
+
+  // ...and the other half of both: a guard that refused the input everywhere,
+  // or graded it on emptiness, where `false` is what a caller who asked for
+  // nothing sends.
+  test("the seal's setup on a runner the caller names, with the suite sealed, passes", async () => {
+    expect(
+      await ran(VALIDATION, MONOREPO, {
+        ...NOTHING_SET,
+        RUNNER: "ubicloud-standard-2",
+        SEAL_SETUP: "true",
+      }),
+    ).toMatchObject({ status: 0 });
+  });
+
+  test("no seal setup passes on the fleet's runners beside a test-network reason", async () => {
+    expect(
+      await ran(VALIDATION, MONOREPO, {
+        ...NOTHING_SET,
+        TEST_NETWORK: "calls the vendor's sandbox",
+      }),
+    ).toMatchObject({ status: 0 });
+  });
+});
+
 describe("what the build steps are handed", () => {
   /** Every step, in either job, that runs the build action, found by what it calls. */
-  const BUILDS = [STATIC, SUITE_JOB, DATABASE_JOB]
+  const BUILDS = [STATIC, DATABASE_JOB]
     .flatMap((job) => (isList(job["steps"]) ? [...job["steps"]] : []))
     .map((step) => record(step))
     .filter((step) =>
@@ -473,8 +805,8 @@ describe("what the build steps are handed", () => {
   // expression nothing here evaluates. The wrong implementations are a job
   // whose build step never names the cache, which builds cold forever with
   // every case of the action green, and one that builds when nobody asked.
-  test("every job that builds does it through the action, on the caller's word, with the caller's paths", () => {
-    expect(BUILDS).toHaveLength(3);
+  test("both jobs build through the action, on the caller's word, with the caller's paths", () => {
+    expect(BUILDS).toHaveLength(2);
     for (const step of BUILDS) {
       expect(step["if"]).toBe("inputs.build");
       expect(record(step["with"])).toEqual({ cache: "${{ inputs['build-cache'] }}" });
@@ -508,7 +840,7 @@ describe("the typecheck lane the repo contract reads", () => {
 // about what the action does with it.
 describe("what check.yml hands this repo's actions", () => {
   const PINNED = /^zerefukun\/dev-config\/(\.github\/actions\/[^@]+)@([0-9a-f]{40})$/u;
-  const steps = [STATIC, SUITE_JOB, TEST_JOB, DATABASE_JOB].flatMap((job) =>
+  const steps = [STATIC, DATABASE_JOB].flatMap((job) =>
     isList(job["steps"]) ? job["steps"].map((step) => record(step)) : [],
   );
   const handed = steps.flatMap((step) => {
@@ -523,7 +855,6 @@ describe("what check.yml hands this repo's actions", () => {
     const actions = handed.map(({ action }) => action);
     expect(actions).toContain(".github/actions/mutation-lane");
     expect(actions).toContain(".github/actions/db-gate");
-    expect(actions).toContain(".github/actions/test-suite/floor");
   });
 
   test.each(handed.map((step) => [`${step.action}@${step.commit.slice(0, 7)}`, step] as const))(

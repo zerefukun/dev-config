@@ -21,9 +21,10 @@ bun --no-install <dev-config checkout>/capacity-ramp.ts --health http://127.0.0.
 
 It is a command and not a CI step. A number measured on a CI runner beside a
 database and every other job says little about what the app holds, and a ramp
-to the breaking point is load you choose to put on a machine. You run it when
-the owner asks for a load test, which no change and no surface owes on its own:
-`~/claude-shared/testing.md`, "Load test".
+to the breaking point is load you choose to put on a machine. You run it when a
+change could move what the app can take, before a surface first takes real
+users, and to back a claim that something got faster: the three triggers in
+`~/claude-shared/references/capacity.md`.
 
 ## Where you may point it
 

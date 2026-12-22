@@ -1,6 +1,6 @@
 {
   "name": "@zerefukun/dev-config",
-  "version": "0.86.1",
+  "version": "0.88.0",
   "description": "Shared TypeScript, oxlint, oxfmt, knip, Renovate and Lighthouse configuration for Bun projects.",
   "license": "MIT",
   "repository": {
@@ -47,6 +47,7 @@
     "request-timing-report.ts",
     "request-timing-route.ts",
     "request-timing-summary.ts",
+    "bun-test.d.ts",
     "css-custom-properties.d.ts",
     "anti-slop"
   ],
@@ -122,6 +123,9 @@
     "./interleaving": "./interleaving.ts",
     "./response-schema": "./response-schema.ts",
     "./characterization-net": "./characterization-net.ts",
+    "./bun-test": {
+      "types": "./bun-test.d.ts"
+    },
     "./css-custom-properties": {
       "types": "./css-custom-properties.d.ts"
     }
@@ -133,7 +137,7 @@
     "lint": "oxlint --report-unused-disable-directives-severity=error",
     "typecheck": "bun check --no-script",
     "knip": "knip",
-    "check": "bun tests/bun-floor.main.ts && bun run format:check && bun run lint && bun run typecheck && bun run knip",
+    "check": "bun run format:check && bun run lint && bun run typecheck && bun run knip",
     "test": "bun test --timeout 120000",
     "prepare": "lefthook install || true"
   },
@@ -147,7 +151,7 @@
     "@tanstack/react-router": "1.170.46",
     "@tanstack/react-start": "1.169.5",
     "@trpc/server": "11.28.3",
-    "@types/bun": "1.5.0",
+    "@types/bun": "1.4.4",
     "@types/react": "19.3.0",
     "drizzle-orm": "0.45.4",
     "effect": "4.1.4",
@@ -159,13 +163,12 @@
     "next": "16.4.6",
     "oxfmt": "0.79.0",
     "oxlint": "1.94.0",
-    "oxlint-tsgolint": "7.1.2000",
+    "oxlint-tsgolint": "7.0.2007",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "renovate": "44.232.0",
     "tailwindcss": "4.3.5",
     "tsdown": "0.23.7",
-    "typescript": "7.1.2",
+    "typescript": "7.0.2",
     "vite": "8.3.8"
   },
   "peerDependencies": {
@@ -212,9 +215,6 @@
       "optional": true
     }
   },
-  "packageManager": "bun@1.5.0",
-  "lifecycle": "dev",
-  "trustedDependencies": [
-    "re2"
-  ]
+  "packageManager": "bun@1.4.4",
+  "lifecycle": "dev"
 }

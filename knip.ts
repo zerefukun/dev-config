@@ -26,9 +26,7 @@ const config: KnipConfig = {
   // suite links it into its fixture, because no-unknown-classes asks the
   // project's own Tailwind which classes exist. The package also switches on
   // knip's Tailwind plugin, which compiles stylesheets this repo does not have.
-  // renovate is run by path from the preset suite, as the binary its
-  // validator ships in, never imported.
-  ignoreDependencies: [...mutationLaneDependencies, "tailwindcss", "renovate"],
+  ignoreDependencies: [...mutationLaneDependencies, "tailwindcss"],
   tailwind: false,
 };
 

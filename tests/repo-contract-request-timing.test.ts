@@ -33,9 +33,7 @@ test("request timing", () =>
     method: "GET",
     operation: "/presets/:id",
     dbWaits: 1,
-    drive: async () => {
-      await (await fetch("http://localhost:3000/presets/1")).text();
-    },
+    drive: async () => void (await (await fetch("http://localhost:3000/presets/1")).text()),
     next: async () => "",
     sentinel: { operation: "/health", drive: async () => undefined },
   }));

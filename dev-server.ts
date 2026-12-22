@@ -395,7 +395,8 @@ async function makeRoom(
       passed.set(idle.boot.worktree, error.message);
       continue;
     }
-    await using _held = taken;
+    await using held = taken;
+    void held;
     const now = await readEntry(files.record);
     if (now?.kind !== "boot" || !leaseExpired(now.lastUse, Date.now(), limits.machine)) continue;
     const container = now.boot.database ? await ownContainer(registry, now.boot.worktree) : null;
@@ -486,7 +487,8 @@ async function up(here: Identity, registry: string): Promise<void> {
   const variables = recipe.env({ stateDir: files.state, secret });
   const id = await bootId();
   await ensureRegistry(registry);
-  await using _held = await lock(files.lock, LOCK_TIMEOUT_MS);
+  await using held = await lock(files.lock, LOCK_TIMEOUT_MS);
+  void held;
   const existing = await bootHere(registry, here.worktree);
   const stale =
     recipe.database !== null || existing?.database === true
@@ -589,7 +591,8 @@ async function admit<T>(
   id: string,
   claim: () => Promise<T>,
 ): Promise<T> {
-  await using _counted = await lock(registryLock(registry), LOCK_TIMEOUT_MS);
+  await using counted = await lock(registryLock(registry), LOCK_TIMEOUT_MS);
+  void counted;
   await makeRoom(registry, worktree, limits, id);
   return await claim();
 }
@@ -619,7 +622,8 @@ async function down(here: Identity, registry: string): Promise<void> {
     return;
   }
   await ensureRegistry(registry);
-  await using _held = await lock(files.lock, LOCK_TIMEOUT_MS);
+  await using held = await lock(files.lock, LOCK_TIMEOUT_MS);
+  void held;
   const boot = await bootHere(registry, here.worktree);
   const container =
     boot === null

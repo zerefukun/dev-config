@@ -13,12 +13,13 @@ const FOREVER = 3_600_000;
 
 const [path = "", stop = ""] = process.argv.slice(2);
 
-await using _held = await lock(path, 10_000, async (next: Step) => {
+await using held = await lock(path, 10_000, async (next: Step) => {
   if (next === stop) {
     process.stdout.write("at\n");
     await sleep(FOREVER);
   }
   if (next === "wait") await sleep(25);
 });
+void held;
 if (stop === "held") process.stdout.write("at\n");
 await sleep(FOREVER);

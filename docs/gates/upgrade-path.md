@@ -117,9 +117,9 @@ escapes the directory is not part of a lineage and would not be put back.
 The tree is exactly as it was found afterwards whenever the replay _throws_ —
 which is every way it can fail on its own. A process killed outright leaves the
 base ref's files in the lineage directory; what reclaims that workspace is
-the job's machine going away, since GitHub's hosted runners discard it after
-every job; a gate run by hand on a developer's checkout is the case where
-nothing reclaims it. If the restore itself fails,
+`actions/checkout`, which cleans it at the start of the next run — the runners
+these gates run on are persistent, so nothing is discarded by the machine going
+away. If the restore itself fails,
 the run says so carrying both that failure and whatever it was already
 reporting, and the copy of the branch's files is left in place with its path in
 the diagnostic — it is the only copy there is.
@@ -146,7 +146,7 @@ reclaimed the way a killed run's is. The database the app boots against is the
 fresh one and is never touched by any of this.
 
 Its name is `upgrade_path_<digest>`, the digest being of the project directory
-being replayed. In the shape this ships in — a throwaway server per job — a
+being replayed. In the shape this ships in — a service container per job — a
 fixed name would do; against a server two runs share, deriving it is what keeps
 each run dropping and recreating its own database rather than the one the other
 is midway through migrating. Of the path and not of a clock, so that one
