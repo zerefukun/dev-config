@@ -308,22 +308,43 @@ purpose: a number in prose is one nobody updates, and the list is the answer.
 
 ### Moving a repo's oxlint to 1.95.0 or later
 
-A repo meets these when it moves its own `oxlint` pin, whichever release of this
-package it extends, because the base names no new rule:
+These come from oxlint and not from the base, so a repo meets them when it moves
+its own `oxlint` pin, whichever release of this package it extends. `oxlint-tsgolint`
+moves in the same change ([Renovate](#renovate)): oxlint 1.95.0 and later want
+7.0.2008 or newer, and lint panics on an older one.
 
-- `typescript/no-unsafe-class-instance-assignment`, new in 1.95.0 and on through
-  `suspicious`. It is wrong in one known case: a `Headers` built by `new Headers`
-  and passed in the init of a `Response`, in a program that loads bun-types and no
-  DOM lib, where the init is typed by undici's `Headers` class. Answer it with an
-  `oxlint-disable-next-line` that says so.
-- Every other compiler judgement on a component that disables a `react-hooks/*`
-  rule, where an older oxlint reported `react/rule-suppression` and nothing else.
-- `react/exhaustive-deps` on a `useState` setter reached through a member
-  (`setCount.call(…)`) or an `as` cast, from 1.95.0; `unicorn/prefer-node-protocol`
-  on `process.getBuiltinModule("fs")` and `import("path")` types, from 1.96.0; the
-  compiler's judgements in a file whose only component is wrapped in `forwardRef`,
-  from 1.97.0; and `no-unused-private-class-members` on TypeScript's `private`
-  members, constructor parameters included, from 1.98.0.
+What was measured under this base, by the version it starts at:
+
+- 1.95.0: `typescript/no-unsafe-class-instance-assignment`, a new rule, on
+  through `suspicious`. It is wrong in one known case: a `Headers` built by
+  `new Headers` and passed in the init of a `Response`, in a program that loads
+  bun-types and no DOM lib, where the init is typed by undici's `Headers` class.
+  Answer it with an `oxlint-disable-next-line` that says so.
+- 1.95.0: every other compiler judgement on a component or hook that disables
+  `exhaustive-deps` or `rules-of-hooks`, where an older oxlint reported
+  `react/rule-suppression` in their place. A disable that excuses a missing
+  effect dependency then has to name `react/exhaustive-effect-dependencies`
+  beside `react/exhaustive-deps`. Delete `react/rule-suppression` from every
+  directive that names it: it is unused now, which fails under
+  `--report-unused-disable-directives-severity=error`.
+- 1.95.0: `react/exhaustive-deps` on an effect with no dependency list that calls
+  a state setter through a member (`setCount.call(null, n)`), or one read from a
+  cast `useState(…)` call.
+- 1.96.0: `unicorn/prefer-node-protocol` on `process.getBuiltinModule("fs")` and
+  `import("path")` types.
+- 1.97.0: the compiler's judgements in a file whose only component is wrapped in
+  `forwardRef` or `memo`, where 1.91.0 to 1.96.0 reported nothing.
+- 1.97.0: `react/todo` on a BigInt literal and on a tagged template with an
+  interpolation or an escape in it ([the bail-outs](#the-bail-outs)).
+- 1.97.0: `no-unused-vars` on a variable that a loop or another function updates
+  and nothing reads (`let count = 0; return () => { count += 1; };`).
+- 1.98.0: `react/rules-of-hooks` on a hook called in a function that is a default
+  value in a destructuring assignment (`({ run = () => { useState(0); } } = {})`).
+- 1.98.0: `no-unused-private-class-members` on TypeScript's `private` members,
+  constructor parameters included.
+
+[oxlint's own changelog](https://github.com/oxc-project/oxc/releases) is the full
+list.
 
 ### The escape hatches, and their price
 
@@ -437,16 +458,18 @@ name the port drops is refused at config-parse time rather than ignored:
 Four of those need a word beyond the row.
 
 **`react/rule-suppression`, which reports nothing.** From oxlint 1.95.0 on, a
-comment disabling a `react-hooks/*` rule no longer makes the linter skip the
-component that holds it, as long as the compiler's own hooks and memo-dependency
-validations are on, and they are on by default. So such a comment hides the rule
-it names and none of the component's other judgements: one naming
-`react-hooks/exhaustive-deps` leaves `purity` reporting a `Math.random()` below
-it. The house form, `oxlint-disable react/purity -- reason`, silences the one
-rule it names. The base keeps `rule-suppression` at `error` because it states
-every judgement the port has, and the rule reports again if a later oxlint lets
-either validation be turned off. Both comments are driven in
-`tests/lint-policy-react.test.ts`.
+comment disabling `exhaustive-deps` or `rules-of-hooks`, named under `react/` or
+`react-hooks/`, no longer makes the linter skip the component that holds it, as
+long as the compiler's own hooks and memo-dependency validations are on, and they
+are on by default. So such a comment hides the rule it names and none of the
+component's other judgements: one naming `react-hooks/exhaustive-deps` leaves
+`purity` reporting a `Math.random()` below it. On 1.80 to 1.94 this rule is an
+error that means the linter skipped the component for such a comment, and it is
+the only compiler judgement that component draws. The house form,
+`oxlint-disable react/purity -- reason`, silences the one rule it names. The base
+keeps `rule-suppression` at `error` because it states every judgement the port
+has, and the rule reports again if a later oxlint lets either validation be
+turned off. Both comments are driven in `tests/lint-policy-react.test.ts`.
 
 `react/hooks` reports the same conditional call, at the same line and column, as
 `react/rules-of-hooks`, and `react/exhaustive-effect-dependencies` reports the
@@ -496,9 +519,11 @@ The construct the diagnostic names is usually a shape one of the house picks
 already owns, so the fix is to restore the house shape rather than to disable the
 rule; the diagnostic names the compiler's problem and never that shape, which is
 the one thing to know before reading one. Measured against the fleet's real
-React, all 22 bail-outs are two shapes: a `try`/`finally` in a component, and an
-`await import(...)` inside one. A generator body and a logical assignment bail
-out too and occur nowhere in the fleet.
+React, before oxlint 1.97.0, all 22 bail-outs were two shapes: a `try`/`finally`
+in a component, and an `await import(...)` inside one. A generator body bails out
+too and occurred nowhere in the fleet. From 1.97.0 so do a BigInt literal (`10n`)
+and a tagged template with an interpolation or an escape in it, which the fleet
+has not been measured for.
 
 Every row above is driven against a fixture in `tests/lint-policy-react.test.ts`,
 `incompatible-library`, `syntax` and `rule-suppression` excepted. None of the
