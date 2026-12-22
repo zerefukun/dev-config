@@ -243,8 +243,7 @@ async function takeOver(
   me: Me,
 ): Promise<void> {
   const claim = `${path}.${createHash("sha256").update(dead).digest("hex").slice(0, 16)}${CLAIM}`;
-  await using held = await acquire(claim, patienceMs, between, me);
-  void held;
+  await using _held = await acquire(claim, patienceMs, between, me);
   await between("recheck", path);
   if ((await textAt(path)) !== dead) return;
   const aside = `${own(path)}.moved`;
