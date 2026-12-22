@@ -33,7 +33,7 @@ export interface PackageJson {
 
 const MANIFEST: PackageJson = {
   name: "clean",
-  packageManager: "bun@1.5.0",
+  packageManager: "bun@1.4.4",
   lifecycle: "dev",
   scripts: {
     "db:migrate": "bun run src/server/migrate.ts",

@@ -632,15 +632,11 @@ test("request timing", () =>
     method: "GET",
     operation: "/presets/:id",
     dbWaits: 2,
-    drive: async () => {
-      await (await fetch(`${server.url}presets/1`)).text();
-    },
+    drive: async () => void (await (await fetch(`${server.url}presets/1`)).text()),
     next: () => stdoutLines.next(),
     sentinel: {
       operation: "/health",
-      drive: async () => {
-        await (await fetch(`${server.url}health`)).text();
-      },
+      drive: async () => void (await (await fetch(`${server.url}health`)).text()),
     },
   }));
 ```

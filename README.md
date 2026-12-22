@@ -80,6 +80,7 @@ through `files` and `exports`, and each has a page of its own:
 | [`response-schema`](docs/exports/response-schema.md)              | the API's own suite                     | every Elysia route declares a `response` schema, or is a named skip                                                                                      |
 | [`characterization-net`](docs/exports/characterization-net.md)    | a golden suite and its updater          | the harness rules that keep a large golden net honest                                                                                                    |
 | [`narrowing`](docs/exports/narrowing.md)                          | any suite or spec                       | `only`, `nth`, `must` and `rejectionOf`: a value the compiler could not prove present, or a throw naming what was found                                  |
+| [`bun-test`](docs/exports/bun-test.md)                            | `compilerOptions.types`                 | `.resolves` and `.rejects` chains typed as promises, so an await of one passes `await-thenable` and a missing one is reported                            |
 | [`css-custom-properties`](docs/exports/css-custom-properties.md)  | `compilerOptions.types`                 | any `--name` as a key of React's `CSSProperties`, so a runtime value reaches `style` without a cast                                                      |
 
 No specifier carries an extension, and what one resolves to is this package's
@@ -93,15 +94,15 @@ fresh build by `tests/dist.test.ts` — and the others ship their source.
 `tsdown.config.ts` has why those and no others. Either way the `.ts` files
 stay the sources.
 
-The last is a type declaration, which a repo names in its own
-`tsconfig.json` rather than imports. It goes in `types`, since an entry there is
+The last two are type declarations, which a repo names in its own
+`tsconfig.json` rather than imports. They go in `types`, since an entry there is
 loaded whatever the repo's `include` says, while an `include` entry into
 `node_modules` is dropped by `exclude: ["node_modules"]`. Setting `types` at all
 stops TypeScript loading every `@types` package by default, so the list names
 each one the repo uses:
 
 ```jsonc
-"types": ["bun", "@zerefukun/dev-config/css-custom-properties"]
+"types": ["bun", "@zerefukun/dev-config/bun-test", "@zerefukun/dev-config/css-custom-properties"]
 ```
 
 and `narrowing` is one import:
@@ -137,13 +138,9 @@ reports what `tsc` reports. A repo's `typecheck` script is `bun check
 and that script runs `typecheck`. The flag arrived in Bun 1.4.4, a release after
 the command, and 1.4.3 hands it to the `check` script instead. So a repo
 installs no `typescript` to type-check, and the repo contract holds the script
-and a `packageManager` of `bun@1.5.0` or later, the Bun this repo is graded on,
-whose `bun check` follows TypeScript 7.1. A repo adds `typescript` only
+and a `packageManager` of `bun@1.4.4` or later. A repo adds `typescript` only
 for a tool that calls its API; this one does, because tsdown's declaration pass
-builds the `.d.ts` files in `dist/` with it. Its `typescript` and
-`oxlint-tsgolint`, whose type-aware lint carries a checker of its own, share
-the minor `bun check` follows, so the lint and the type-check read one
-TypeScript.
+builds the `.d.ts` files in `dist/` with it.
 
 A repo whose types are partly generated runs the generator inside `typecheck`,
 ahead of the checker, because `bun check` checks only the files on disk. For
@@ -211,19 +208,6 @@ binding is two diagnostics with two different suppression syntaxes.
 
 `skipLibCheck` is on: the dependency trees here are large and third-party `.d.ts`
 noise is not this project's bug to fix.
-
-### Upgrading from a release before 0.86.0
-
-0.86.0 moved the floor to Bun 1.5.0 and deleted the `bun-test` declaration, so a
-repo moving its pin across it changes three lines:
-
-- `packageManager` names `bun@1.5.0` or later, which the repo contract refuses
-  otherwise.
-- `@types/bun` moves to the same version. Its bun-types type `.resolves` and
-  `.rejects` chains as awaitable; a repo that leaves it behind sees
-  `typescript/await-thenable` on every awaited `.resolves` and `.rejects`.
-- `@zerefukun/dev-config/bun-test` comes out of `types` in `tsconfig.json`,
-  since the package no longer ships it.
 
 ## oxlint
 
@@ -1639,12 +1623,6 @@ suite needs on the host's loopback, which drops the seal, the junit report and
 the two checks over it that refuse a skipped test and an assertion-free one:
 this repo is the one repo not held to them (dev-config#58).
 
-A few cases run the real `sudo`: the sealed lane of `tests/test-suite.test.ts`,
-the cases that read a hidden process, and the dev server's suites on a machine
-whose Docker answers only through `sudo -n docker`. On a machine whose rule is that
-nothing runs under sudo, set `DEV_CONFIG_NO_SUDO=1`, and those cases fail at
-once with a line naming it instead of reaching sudo.
-
 The gates are TypeScript under `.github/actions/*/`, and `bun run test` is what
 proves each one refuses a violating tree and passes a clean one — the suites
 build a real git repository per case, because the gates ask git what is tracked
@@ -1655,9 +1633,15 @@ databases end up holding, and so do the request-timing Bun.sql and TanStack
 Start suites, since what they grade is what Bun.sql and drizzle do against
 one. They create and **drop** databases on whatever they are pointed at, so
 `TEST_DATABASE_URL` is required and the suites refuse to guess —
-`tests/postgres.ts` is its one reader. A default would point them at whatever
-answers on `localhost`, which on a machine running the fleet's stacks is a
-Postgres holding their data.
+`tests/postgres.ts` is its one reader. There used to be a `localhost:5432`
+default, on the argument that a suite naming its own databases costs a stranger
+nothing; that stopped being true when `localhost` became a box running the
+fleet's stacks and its CI runners. Locally:
+
+```sh
+docker run --rm -d -p 127.0.0.1:5497:5432 -e POSTGRES_PASSWORD=postgres postgres:16-alpine
+export TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5497/postgres
+```
 
 Two runs may share one server: every name either the suite or a gate puts on it
 carries what tells the runs apart — the process for the suite's own databases,
@@ -1670,34 +1654,10 @@ is given, and is required for the same reason and refuses to guess for the same
 reason. A default address is how a suite wipes the Redis four stacks on one box
 were sharing.
 
-Both come from the `services` action, which CI runs and a machine runs by hand,
-and so does the MySQL below, which the action starts only when asked. It needs
-PostgreSQL 16's `initdb`, `pg_ctl` and `postgres`, `redis-server` 7 and, asked
-for MySQL, MySQL 8.0's `mysqld` on `PATH`, and an account that is not root; the
-replay and backfill gates also need PostgreSQL 16's `pg_dump` there, and the
-action's own suite runs the same binaries, so they stay on `PATH` for
-`bun test`. Debian's packages put the Postgres ones in
-`/usr/lib/postgresql/16/bin`, and Ubuntu's `mysqld` in `/usr/sbin` under an
-AppArmor profile that confines it to the system data directory, which the
-action's CI step unloads and a machine running it by hand unloads the same way
-(`sudo apparmor_parser --remove /etc/apparmor.d/usr.sbin.mysqld`). On a machine
-whose own MySQL serves real data that leaves the system server unconfined until
-the profile is loaded again, which
-`sudo apparmor_parser --replace /etc/apparmor.d/usr.sbin.mysqld` does once the
-throwaway is stopped. The root is
-named for the checkout, so two checkouts on one machine keep two sets:
-
 ```sh
-export PATH=/usr/lib/postgresql/16/bin:$PATH
-root=${TMPDIR:-/tmp}/dev-config-services-$(pwd | sha256sum | cut -c1-12)
-bun .github/actions/services/services.main.ts start "$root" /dev/stdout true
-export TEST_DATABASE_URL=… TEST_REDIS_URL=… TEST_MYSQL_URL=…   # the three URLs it printed
-# and when done
-bun .github/actions/services/services.main.ts stop "$root" /dev/null
+docker run --rm -d -p 127.0.0.1:6390:6379 redis:7-alpine
+export TEST_REDIS_URL=redis://127.0.0.1:6390
 ```
-
-Each listens on `127.0.0.1` alone, on a port the kernel picked, so nothing off
-the machine reaches them and two checkouts' servers never collide.
 
 The request-timing mysql2, Elysia, Next.js and tRPC suites need a MySQL, since
 what they grade is what mysql2 and drizzle do against a real server, and the
@@ -1707,12 +1667,16 @@ under a prefix of their own on the Redis. The prefix keeps their keys apart
 from each other's, not from the limiter conformance suite, which flushes the
 same Redis between its cases, so two runs that share one Redis can wipe each
 other's keys: give each run a Redis of its own. `TEST_MYSQL_URL` is required
-and refuses to guess for the reason the Postgres does, and the `services` start
-above, asked with `true`, prints it.
+and refuses to guess for the reason the Postgres does:
 
-The preset suite runs Renovate's validator with the `re2` addon, which `bun
-install` builds from source, so a machine running it carries `g++`, `make`,
-`python3` and its Node's headers, as "Where it runs" lists for the hosted image.
+```sh
+docker run --rm -d -p 127.0.0.1:3417:3306 -e MYSQL_ROOT_PASSWORD=mysql --tmpfs /var/lib/mysql:size=1g mysql:8.0.42
+export TEST_MYSQL_URL=mysql://root:mysql@127.0.0.1:3417/mysql
+```
+
+All three publish on `127.0.0.1` explicitly: a bare `-p 5432:5432` binds `0.0.0.0`,
+and Docker's forwarding rule answers it on the box's public address whatever
+`ufw` is set to.
 
 The invariant sweep's suite and the count budget's browser suite drive a real
 browser against a real server, because what those fixtures claim is a browser
@@ -1721,26 +1685,22 @@ browser. Both need Playwright's chromium, which CI installs and a machine gets
 with:
 
 ```sh
-./node_modules/.bin/playwright install chromium-headless-shell
+bunx playwright install chromium-headless-shell
 ```
 
-A machine missing the browser's shared libraries adds `--with-deps`, which
-installs them through `sudo apt-get`, as CI does.
+No `--with-deps`: it shells out to `sudo apt-get`, which the CI runner's account
+may not run, and the shared libraries it installs are already on the box.
 
-The test-suite gate's own suite runs `.github/actions/test-suite/ci-seal.sh`
-from the checkout through `sudo --non-interactive`, which is what taking a
-network namespace costs. A machine whose sudo asks for a password runs
-`sudo -v` in the same terminal first; one with no sudo cannot run the sealed
-cases honestly. The
-cases about the call itself (what the step hands the helper) put a stand-in
-`sudo` on `PATH` and run anywhere. The file lock's and the dev server's suites
-need passwordless `sudo` too, to mount a `/proc` that hides other users'
-processes. The dev server's suites also start real Postgres containers, so
-they need Docker, reached as `docker` or `sudo -n docker`, and the Postgres
-image they pin, `postgres:16-alpine` at the digest in
-`tests/dev-server-fixture.ts`. The test-suite gate is the one gate here whose
-subject is not a module, so its cases extract the step out of the shipped `action.yml` and
-drive it over test suites of their own.
+The test-suite gate's own suite needs bubblewrap, allowed to create a user
+namespace, because what it grades is the network namespace the gate seals a run
+in, and a machine without it fails that suite with the gate's own message. The
+file lock's and the dev server's suites need passwordless `sudo`, to mount a
+`/proc` that hides other users' processes. The dev server's suites also start
+real Postgres containers, so they need Docker, reached as `docker` or `sudo -n
+docker`, and the Postgres image they pin, `postgres:16-alpine` at the digest in
+`tests/dev-server-fixture.ts`. The test-suite gate is the one gate
+here whose subject is not a module, so its cases extract the step out of the
+shipped `action.yml` and drive it over test suites of their own.
 
 The linting is the `lint-workflows` action — actionlint, pinned by version and
 archive checksum exactly like gitleaks, with shellcheck over every `run:` block.
@@ -1763,27 +1723,23 @@ tag is a name its owner can repoint at any commit, including after the version
 was read here. Only a local `./…` reference is skipped, because it is this
 repo's own tree at this commit and has no ref to pin.
 
-The same step refuses everything that runs a container: a job's `container:`
-in either spelling, each of its `services:`, a `docker://` step, and an action
-whose `runs.using` is `docker`. A server a job needs comes one way, through the
-`services` action, which holds its major, binds `127.0.0.1` on a port the kernel
-picked and pulls no image ("Where it runs"). An action reached as
-`owner/repo@sha` that is itself a Docker action is beyond what a read of this
-repository can see. The only containers anywhere in CI are this repo's own
-suite's: `tests/dev-server-fixture.ts`, `tests/dev-server-holdings.test.ts` and
-`tests/dev-server-recipe.test.ts` start Postgres containers through the hosted
-runner's Docker inside `ci.yml`'s suite step, to grade the `dev-server`
-command, which starts them on a developer's machine. No calling repo's check
-starts one.
+The same step holds every service to a capped tmpfs over each path its image
+declares a volume at, for the reason "Where it runs" gives. It asks the runner's
+Docker for those paths, pulling the image first if the runner does not hold it.
+
+The images a job runs are read the same way: a `docker://` action, a job's
+`container:` in either spelling, every `services.*.image`, and the `runs.image`
+of a Docker container action. Each is held to the digest rule — `@sha256:` and
+not a tag — since an image is as much of a dependency as an action is, and its
+tag moves whenever it is repushed. An action's `runs.image` that names a
+`Dockerfile` is skipped: that is a build from this tree at this commit, with no
+registry reference to pin.
 
 There is no standalone `renovate-config-validator` package on npm; the binary
-ships inside `renovate`, which this repo pins as a devDependency so the run
-never fetches one. `tests/renovate-preset.test.ts` runs it over `default.json`,
-and over a lookahead preset only RE2 refuses, which is what says the `re2`
-addon built:
+ships inside `renovate`:
 
 ```sh
-./node_modules/.bin/renovate-config-validator --strict --no-global default.json
+npx --package renovate renovate-config-validator --strict --no-global default.json
 ```
 
 `--no-global` is load-bearing. Handed a filename the validator assumes
@@ -1947,9 +1903,10 @@ caller's environment:
 - `DATABASE_URL`, only with a database, naming the container this `up` started
   with a password made for this boot;
 - what the recipe's `env` returns;
-- `TMPDIR` and `RUNNER_TRACKING_ID`, where the caller has them. A machine that
-  points `TMPDIR` somewhere deliberate means every process to see it, and
-  GitHub's runner finds a job's leftover processes by `RUNNER_TRACKING_ID`.
+- `TMPDIR` and `RUNNER_TRACKING_ID`, where the caller has them. The CI runners
+  set `TMPDIR` so that fixed, shared temp directories are not owned by another
+  user, and GitHub's runner finds a job's leftover processes by
+  `RUNNER_TRACKING_ID`.
 
 An agent's shell carries tokens and the addresses of live systems, and a boot
 that inherited them could reach a party outside the machine. Since no recipe
@@ -1981,7 +1938,7 @@ The container is `docker run` of the recipe's image, named
 `127.0.0.1` only, on a port Docker picks: Docker's NAT bypasses ufw, so a
 publish on every interface is a database reachable from the internet. It has a
 1 GB memory cap with no swap beyond it, so a boot cannot take the memory the
-rest of the machine runs on. Its data is on a 512 MB tmpfs at `/dev-server/pgdata`, a path
+live sites run in. Its data is on a 512 MB tmpfs at `/dev-server/pgdata`, a path
 of the tool's own handed to the image as `PGDATA`: the images disagree on their
 own default (Postgres 18 moved it, and its entrypoint refuses a mount at 16's),
 and naming the path is what lets one run start every major. Its password is
@@ -2161,9 +2118,9 @@ lock with the record read again there, so a boot mid-`up` is never swept from
 under it. A worktree whose lock is held is mid-command, an `up` for as long as
 two minutes, so `sweep` skips it and names it rather than waiting.
 
-### Upgrading from a release before 0.85.0
+### Upgrading from a release before 0.83.0
 
-0.85.0 replaced the tool's contract, and these changes break a caller of the
+0.83.0 replaced the tool's contract, and these changes break a caller of the
 old one:
 
 - `up` restarts a running boot rather than doing nothing while it answers.
@@ -2227,91 +2184,121 @@ hook with it reports nothing and looks exactly like a broken hook.
 ## CI
 
 The gate is a workflow in this repo — `.github/workflows/check.yml` — and repos
-call it instead of retyping it.
+call it instead of retyping it. A consuming repo's `.github/workflows/ci.yml` is
+the whole of its CI, as the example after "Where it runs" shows.
 
 ### Where it runs
 
-Every job in `check.yml`, in `nightly-issue.yml` and in this repo's own `ci.yml`
-declares `runs-on: ubuntu-24.04`: GitHub's hosted runner, a fresh virtual
-machine per job that is discarded when the job ends. A caller provides no
-machine. The label is pinned rather than `ubuntu-latest`, which GitHub moves to
-a new Ubuntu release on its own schedule (the move to 26.04 is announced for
-November 2026), because the image is part of what the gates grade: its
-PostgreSQL major, its Node, its kernel. The label moves in a release of this
-repo of its own, with the `services` action's major checks and this section
-read against the new image's README in actions/runner-images.
+Every job in `check.yml` and in `nightly-issue.yml` runs on the runner its
+caller names in the `runner` input, one label for every job of the file, and on
+the fleet's own runners, the two labels `self-hosted` and `linux`, when the
+caller names none. This repo's own `ci.yml` runs on `[self-hosted, linux]`. **A
+caller needs a runner carrying the label it names, or both labels when it names
+none, or its jobs queue until GitHub cancels them after 24 hours**, so the
+symptom is a run that does not start for a day rather than one that fails.
+dev-config#88 is where the move is argued.
 
-**What the image provides, and what the actions install.** Read off
-actions/runner-images' `images/ubuntu/Ubuntu2404-Readme.md` (image
-20261101.360.1, and 20261116.376.1 for MySQL):
+A caller that names its own runner names an x64 Linux one. The gates download
+x64 Linux builds of their tools (the secret scanner, the workflow linter, the
+shell linter), so on an ARM label the first gate fails.
 
-| Needed by                                        | What                                                                  | Where it comes from                                                                                             |
-| ------------------------------------------------ | --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `services`, the replay and backfill gates        | PostgreSQL 16's `initdb`, `pg_ctl`, `postgres`, `pg_dump`             | the image, under `/usr/lib/postgresql/16/bin`, service disabled; `services` puts the directory on `GITHUB_PATH` |
-| `services`                                       | `redis-server` 7                                                      | `services` installs Ubuntu's package with apt, its unit masked first                                            |
-| `services` with `mysql: true`, this repo's suite | MySQL 8.0's `mysqld`                                                  | the image, Ubuntu's package, service disabled; `services` unloads the package's AppArmor profile for `mysqld`   |
-| `test-suite`, this repo's suite                  | the `ci-seal` helper                                                  | `ci-seal.sh` beside the action, run in place                                                                    |
-| `test-suite`                                     | passwordless sudo, `unshare`, `setpriv`, `ip`                         | the image                                                                                                       |
-| every job, Playwright under node                 | Node 24, which parses `await using` (the image's default 22 does not) | `actions/setup-node`, from the image's tool cache                                                               |
-| this repo's `bun install` (`re2`)                | `g++`, `make`, `python3`, Node 24's headers                           | the image                                                                                                       |
-| this repo's browser suites                       | Playwright's headless chromium and its libraries                      | `ci.yml`, with `playwright install --with-deps`                                                                 |
-| this repo's dev-server suites                    | Docker, reachable by the job's account, and the pinned Postgres image | the image's Docker; the suites pull the image                                                                   |
-| `build`                                          | the build tool's cache                                                | GitHub's Actions cache, through `actions/cache`                                                                 |
+Naming a runner moves the job's credentials onto that machine: the
+`git-ssh-key` deploy key, the job's token, which sits in the install step's
+environment while `bun install` runs, and in `nightly-issue.yml` a token that
+may write issues. On a runner with sudo, any step can read them.
 
-The `services` action refuses a Postgres that is not 16 and a Redis that is not
-7 by name: an image carrying another major would grade every repo against a
-server its production does not run, and say nothing.
+A caller whose runner starts without what its own suite needs from the machine,
+such as a managed service's fresh VM per job, hands the static job
+`setup-command`: shell code run under `bash -e -o pipefail` just before the
+install, after every gate that reads the tree without running it, bounded at
+five minutes, and failing the job where it fails. The gates before it cannot be
+repaired by it: they need Docker (the workflow lint asks the runner's Docker for
+each service image's volume paths) and the usual network tools already on the
+machine. It is refused when `runner` is empty or is `self-hosted`, `linux` or
+`x64`, in any case, since those name the fleet's own runners, which are shared
+and persistent, their operator provisions them, and a job has no sudo there. A
+rerun runs it again, and a runner the caller names may be persistent, so the
+command has to be safe to run twice. What it writes to `GITHUB_PATH` and
+`GITHUB_ENV` reaches the install and every gate after it, so what it puts first
+on `PATH` is what the format, lint, typecheck, knip, suite and mutation lanes
+run; the repo's root `postinstall` and its `build` already hold that power at
+the same point. The database job does not run it: no caller's migrator or boot
+has needed a machine package yet. The first one that does is the trigger to run
+it there too.
 
-**The suite is sealed through the `ci-seal` helper.** It lives beside the
-test-suite action as `ci-seal.sh`, and the run step calls it there through
-sudo. It takes `--path P --tmpdir T -- CMD [ARGS…]` and runs `CMD` as the user
-that invoked it, in that user's primary group and no supplementary one, in a
-fresh network namespace with only `lo` up, with exactly that `PATH` and
-`TMPDIR`, and passes a termination signal on to it, since the step cancels the
-suite by signalling the helper. The job owns the machine and its account has passwordless sudo, so
-the helper is not a privilege boundary: what it does is isolate the suite from
-the network, and give up root again before the suite runs, so nothing the
-suite writes lands root-owned in the workspace. docs/gates/test-suite.md has
-the step's side of the call.
+The seal an empty `test-network` runs the suite in needs bubblewrap, allowed to
+create a user namespace ([test-suite](docs/gates/test-suite.md#what-a-runner-needs)),
+and a caller's machine gets both from `seal-setup: true` rather than from its
+`setup-command`. The static job then runs one step of its own directly before
+the caller's setup: under `sudo -n`, it installs the `bubblewrap` package with
+apt, writes the AppArmor profile `/etc/apparmor.d/bwrap`, which lets
+`/usr/bin/bwrap` create a user namespace, and loads it. Each of the two apt
+calls is tried five times, ten seconds apart, so an apt job of the machine's
+own that holds one of apt's locks is waited out for up to forty seconds per
+call; whether Ubicloud's image runs such a job at first boot is unmeasured. The
+step is bounded at five minutes, fails the job with apt's own output where it
+fails, and is safe to run twice. On a machine that outlives the job it replaces
+any `/etc/apparmor.d/bwrap` already there, and the profile stays after the job
+ends. The profile lets every user of the machine take a user namespace through
+`bwrap`. It was measured on Ubicloud's Ubuntu 24.04 image on 2026-12-10, which
+has no bubblewrap and reads `1` for
+`kernel.apparmor_restrict_unprivileged_userns`: with this step, before its
+retry was added, the step took 11 seconds, the probe passed and a connection
+from inside the seal to an outside address was refused. A machine without
+passwordless sudo and apt needs bubblewrap and that profile in place before the
+job instead. `seal-setup: true` is refused on the fleet's own runners, as
+`setup-command` is, and beside a `test-network` reason, since that suite runs
+unsealed; a value made of spaces is no reason, as the suite step reads it.
 
-The rest of the shape holds on a machine the job has to itself:
+A runner that is a fresh machine per job gives up two things the fleet's
+persistent runners keep, and neither is refused:
 
-- **The servers listen on `127.0.0.1` alone, on ports the kernel picked**,
-  never on a fixed one. Postgres's default `localhost` and Redis's default of
-  every interface would answer from off the machine, and a fixed port is
-  whatever else is already listening: a server a suite or the app's start
-  command brings up in the same job, or, since the action and this repo's
-  suite also run on developers' machines ("Gating this repo"), their own
-  Postgres on 5432. The action binds port 0, reads the assignment back and
-  hands it to the server; another process taking the port in between is a race
-  the server's own refusal reports, and the action answers it with a fresh
-  port, five times before it fails. The URLs are the action's outputs,
-  `${{ steps.services.outputs.database-url }}`, `redis-url` and, after a start
-  with `mysql: true`, `mysql-url`.
+- **The build cache is cold on every run**, since the store below lives on the
+  runner's own disk.
+- **Bun's install cache is empty on every run**, so every install downloads
+  every package.
+
+Five things follow from the fleet's runner being a shared, persistent machine
+rather than a fresh cloud VM, and they are why the workflows look the way they
+do:
+
+- **Service containers publish on `127.0.0.1` and on a port the daemon picks**
+  (`ports: ["127.0.0.1::5432"]`), never on a fixed one. A bare `5432:5432` binds
+  `0.0.0.0`, and the DNAT rule Docker installs carries no destination match — so
+  the container answers on the box's public address whatever the host firewall
+  says, since `ufw` does not filter the FORWARD path. A fixed port is also
+  single-occupancy, and two runners' jobs overlapping is the ordinary case. Read
+  the assignment back with `${{ job.services.postgres.ports['5432'] }}`.
 - **The boot gate's app gets an allocated port too.** `health-url` defaults to
   `http://localhost:${PORT}/api/health`, where `PORT` is a free port the job
-  bound and exported before the gate runs, for the same reason. `PORT` is the
+  bound and exported before the gate runs. 3000 is the framework default and
+  therefore the port something else on a shared box already holds. `PORT` is the
   platform convention; an app that ignores it needs `start-command` and
   `health-url` set explicitly.
-- **The servers' data lives under `RUNNER_TEMP`**, the directory the runner
-  gives the job for its own files, outside the workspace the gates read. The
-  `services` action's `stop`, the job's last step under `if: always()`, takes
-  every server the start left down and deletes their directory, so the job
-  ends with nothing of its own running rather than leaving the runner to reap
-  daemons as orphans; a job that failed before `start` ran has nothing to stop, and the
-  step is nothing at all. Durability is off (`fsync`, `full_page_writes`,
-  `synchronous_commit`), since nothing there outlives the job.
-- **The build cache lives in GitHub's Actions cache.** The `build` action
-  restores the paths `build-cache` names before the build and saves them after
-  one that passed, keyed on `bun.lock` with a suffix unique to each save, and
-  restores the newest save under the lockfile's key; GitHub never overwrites an
-  entry and evicts the least recently used past the repository's quota. A
-  cache that cannot be read or written is a cold build with a warning, never a
-  failure.
+- **The workspace is not discarded when the run ends.** What cleans it is
+  `actions/checkout` at the start of the next run.
+- **A service's data directory is a capped tmpfs**
+  (`options: --tmpfs /var/lib/postgresql/data:size=1g`), over each path its
+  image declares a `VOLUME`. Otherwise Docker gives each such path an
+  anonymous volume, and the runner removes the service container after the
+  last step without `-v`, while Docker refuses to remove a volume whose
+  container still exists, so no step can either: every run leaves its volumes
+  on the box's disk. The tmpfs holds the run's data in memory, or swap, up to
+  its cap until the container goes, charged to the container rather than to the
+  runner's slice, so the cap is what stops a runaway run taking the live sites'
+  memory; a run that outgrows it fails on a full disk. `lint-workflows` refuses
+  a service without one, reading the declared paths from the image the
+  workflow pins, so a new major that moves its data directory is caught there.
+- **A build cache lives on the runner's own disk.** The `build` action keeps
+  the paths `build-cache` names in the runner's tool cache (`RUNNER_TOOL_CACHE`),
+  one store per runner, so a runner's first run builds cold and the runs after
+  it build warm, and two runners each warm their own. A store that is missing
+  is a cold build with one plain log line saying no cache was found, and one
+  that cannot be read is a cold build with a warning; neither fails the build.
 
-### Calling it
-
-A consuming repo's `.github/workflows/ci.yml` is the whole of its CI:
+The Lighthouse example under "Static sites" deliberately stays on
+`ubuntu-latest`: its numbers are the assertion, and a box that is also serving
+production moves them for reasons no commit caused.
 
 ```yaml
 name: CI
@@ -2344,55 +2331,50 @@ a caller who did not, and where a real default exists it is applied further down
 here at all: the boot gate's health URL carries a port the job allocates while
 it runs. Effect says which, per input.
 
-| Input                        | Declared | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| ---------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `build`                      | `false`  | Runs `bun run build` before the static gate and before the boot gate.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `build-cache`                | `""`     | Paths the build tool caches in, one per line, relative to the repository root, such as `.next/cache` for Next. Restored from GitHub's Actions cache before the build and saved after one that passed, under a new key per save; the restore takes the newest save under the lockfile's key. A store failure warns and builds cold. Refused: an absolute path, a `~` path, a glob character, a `..` segment, the root itself, a path named twice or inside another, no `bun.lock`, no `build: true`.                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `nightly`                    | `false`  | The run nobody is waiting on: property tests get fifty times the runs they ask for, with no new run of any one property started after two minutes, the fuzzer gets ten minutes instead of twenty seconds, and both jobs get a timeout that fits. The caller supplies the schedule, and a second job of its own files what a red one leaves behind — [The nightly run](#the-nightly-run).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `static-timeout-minutes`     | `15`     | How many minutes the job that runs the suite gets on a run somebody waits for, the static job or each leg under `test-shards`, for a suite whose ordinary run does not fit in fifteen on a loaded runner. A whole number from 15 to 60, the nightly's hour; anything else is refused on every run, the nightly's included. Under `nightly: true` the job gets the hour whatever this says.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `affected`                   | `false`  | Runs the `typecheck` lane over the packages a pull request changed, via turbo's `--affected` with `TURBO_SCM_BASE` set to the pull request's base commit. Needs `turbo.json` at the root and is refused without one; ignored on a push, where `main` stays the full run.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `database`                   | `none`   | `postgres` adds the database job: an empty Postgres, the migrations replayed onto it twice, the app booted against the result, its route table held to the base ref's, and generated requests sent to every route it serves. `external` says a workflow wrapping this one runs the database gates in that job's place. `none` is a repo with no schema. Anything but `none` makes `db:migrate` part of the repo contract; anything outside the three is refused.                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `compose`                    | `false`  | Holds `docker-compose.yml` to the deployment shape.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `mutation-lane`              | `false`  | Mutates the domain files this branch changed and fails on a mutant its own lines left undetected, on a run whose suite was already failing unmutated, or on one that graded only part of what it mutated. Refuses a `bunfig.toml` that sets `[test] retry`, which bun's command line cannot switch off and which would grade a mutant on whichever try passed. Reads the pure domain from the `boundaries/elements` entry typed `domain`; needs `@stryker-mutator/core` and `@hughescr/stryker-bun-runner` among the repo's devDependencies, a `node` on the runner's PATH that every package they load accepts in `engines.node`, and a `TMPDIR` that, with every directory above it, is owned by the runner's user or root and not writable by group or others without the sticky bit; a run that exits without a report on a runner lacking either names the one it lacks as a likely cause. Needs `test-shards: 1`. |
-| `mutation-floor`             | `""`     | The mutation score the changed domain files must hold, as a fraction between 0 and 1. Empty publishes the score and enforces nothing. Needs `mutation-lane: true`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `mutation-tests`             | `""`     | The test files that grade the pure domain, as glob patterns relative to the working directory, one per line; the lane runs exactly the files they name instead of every test file in the project. A pattern that names nothing, reaches outside the working directory or names a file `bunfig.toml` ignores is refused. Needs `mutation-lane: true`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `mutation-case-timeout`      | `""`     | How long one test case may run in the mutation lane before bun fails it, in milliseconds from 1 to 540000, the lane's whole run. Stryker's deadline for a mutant is 1.5 × what its tests took unmutated, plus this, so a timeout there means a mutant that hangs. Empty is 60000. Needs `mutation-lane: true`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `duplicate-code`             | `false`  | Fails on a run of twelve or more lines, comments and whitespace aside, that this branch wrote and that also appears elsewhere in the repo's source. Kept by `// duplicate-code-allow -- <reason>` on the clone's first line or the line above; a file `.gitattributes` marks `linguist-generated` is not read. Needs the base ref, which `fetch-depth: 0` gives it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `upgrade-gate`               | `false`  | Also proves that a database upgraded from the base ref's migrations reaches the schema a fresh one gets. Needs `database: postgres`; for repos whose database is deployed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `semantic-fixtures`          | `""`     | A directory of the repo's own holding the rows a deployed database already has, as base-compatible SQL, each with the assertion the current contract makes about them: written into the base ref's replay and graded after this branch's migrations run over them. Needs `upgrade-gate: true`. Needs `database: postgres`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `contract-exemptions`        | `""`     | Repo-contract facts this repo is structurally unable to satisfy, space-separated. A marketing site names `docs-spine`; a repo being wound down names `lifecycle-retire`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `data-jobs-external`         | `""`     | Where the deployment already runs a live repo's backup and restore drill, when they are not this repo's own scripts — the job, its schedule and the runbook. Empty asks for `scripts/backup.sh` and `scripts/restore-drill.sh` with their units. The reason is the waiver, so there is no way to claim it without naming the jobs.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `operations-timed-otherwise` | `""`     | Why a live repo that serves HTTP and owns a database is not timed by [request timing](docs/exports/request-timing.md): how its operations are timed instead, or that it serves nothing a connector covers, and what it serves. Empty asks for a `bun test` file importing `@zerefukun/dev-config/request-timing/conformance`, and where a manifest ships `effect`, one importing `@zerefukun/dev-config/request-timing/conformance/effect`. The reason is the waiver of both; it is refused on a repo that does not owe the test or that has a test importing either.                                                                                                                                                                                                                                                                                                                                                   |
-| `stack-allowlist`            | `""`     | Packages this repo keeps against the stack denylist, as `<package> -- why` entries, one per line; an entry is refused when it carries no reason, when nothing here declares the package any more, or when the denylist has stopped denying it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `backfill-seed`              | `""`     | Shell code putting a database into the state this repo's backfill was written for. Set it with `backfill-command` or not at all. Needs `database: postgres`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `backfill-command`           | `""`     | The backfill, as shell code: run twice against the state `backfill-seed` wrote, in a database of the check's own, with the data compared either side of the second run. Needs `database: postgres`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `start-command`              | `""`     | How the boot gate starts the app. Empty takes `bun run start`, applied by the database job rather than declared here, so that the guard can tell a caller who passed this from one who did not. Needs `database: postgres`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `health-url`                 | `""`     | What the boot gate polls until it answers 200. Empty takes `http://localhost:${PORT}/api/health`, applied by the database job — `PORT` is the port that job allocates, for the reason "Where it runs" above gives. Needs `database: postgres`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `probe-command`              | `""`     | A command of the repo's own, run as shell against the booted app after it answers its health route, with the app's URL in `HEALTH_URL`. Its stdout is the verdict: every line it writes there is one problem, whatever it exits with. Needs `database: postgres`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `probe-timeout`              | `""`     | How many seconds `probe-command` gets before it is killed. Empty takes the bound `db-gate/probe.ts` declares — 120 seconds today — which is where that number and the argument for it live. Needs `probe-command`. Needs `database: postgres`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `timestamp-allowlist`        | `""`     | `schema.table.column -- why` entries whose value really is a wall-clock reading rather than an instant, one per line; an entry is refused when it carries no reason, when the schema has no column of that name, or when that column is no longer a wall-clock one. Needs `database: postgres`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `fuzz-seed`                  | `""`     | The seed the route fuzzer generates from: paste the number a failing run printed to send that run again. Empty derives one from the run's id, so a re-run searches somewhere new. Needs `database: postgres`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `db-gate-evidence`           | `""`     | The artifact name for the route-log snapshot, the route table the committed snapshot must hold, the backfill check's three data dumps, the fuzzer's report and the app's output, for a matrix that runs more than one leg. Empty takes `db-gate`'s own name, which is where that default lives. Needs `database: postgres`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `route-allowlist`            | `""`     | Routes the fuzzer sends no generated request to, as `METHOD /path -- why` entries, one per line; one without a reason, one that is not a route and one naming a route the app does not serve are each refused. Needs `database: postgres`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `route-retire`               | `""`     | Routes this repo has deliberately stopped serving, as `METHOD /path -- why` entries matching the base ref's `routes.snapshot.json`, one per line. Graded where the `lifecycle` field says `live`, which is where the base ref's routes are held at all; an entry without a reason, one the base ref never served, one the app still serves, and the whole input on a repo that holds nothing are all refused. Needs `database: postgres`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `test-network`               | `""`     | Why this repo's suite has to reach a real network. Empty runs the suite sealed in a network namespace with nothing but loopback in it, so a live call fails where it is written. The reason is the input, and it is read in review like the reason on a lint directive.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `test-suite-evidence`        | `""`     | The artifact name for the junit report, for a matrix that calls `check.yml` more than once. Empty takes `test-suite`'s own name, which is where that default lives.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `test-shards`                | `1`      | How many legs the unit suite runs as, from 1 to 16. 1 runs it in the static job. Above 1, the `suite` job runs that many legs of bun's `--shard` at once, and the `test` job after them fails unless every leg passed and grades the coverage floor once over all of them; branch protection names `test`. Refused outside 1 to 16. Needs `mutation-lane: false`. [test-suite](docs/gates/test-suite.md#the-suite-as-legs) has the legs and the floor's rule.                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-
-Under `test-shards` above 1, each leg names its junit artifact
-`<test-suite-evidence>-shard-<i>-attempt-<n>` itself, and the `test` job
-downloads every attempt's and reads each shard from its latest.
-The `test` job adds one job to the run: it downloads the legs' coverage, sets
-up Bun and Node and grades the floor, which takes under a minute on the
-fixtures here, and a hosted job is billed by the started minute.
+| Input                        | Declared | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ---------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `build`                      | `false`  | Runs `bun run build` before the static gate and before the boot gate.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `build-cache`                | `""`     | Paths the build tool caches in, one per line, relative to the repository root, such as `.next/cache` for Next. Restored from the runner's tool cache before the build and saved after one that passed, keyed on `bun.lock`, one key per repository per runner. A store failure warns and builds cold. Refused: an absolute path, a `..` segment, the root itself, a path named twice or inside another, no `bun.lock`, no `build: true`.                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `nightly`                    | `false`  | The run nobody is waiting on: property tests get fifty times the runs they ask for, with no new run of any one property started after two minutes, the fuzzer gets ten minutes instead of twenty seconds, and both jobs get a timeout that fits. The caller supplies the schedule, and a second job of its own files what a red one leaves behind — [The nightly run](#the-nightly-run).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `static-timeout-minutes`     | `15`     | How many minutes the static job gets on a run somebody waits for, for a suite whose ordinary run does not fit in fifteen on a loaded runner. A whole number from 15 to 60, the nightly's hour; anything else is refused on every run, the nightly's included. Under `nightly: true` the job gets the hour whatever this says.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `runner`                     | `""`     | The one runner label every job runs on, for an x64 Linux runner. Empty runs every job on `[self-hosted, linux]`, the fleet's own runners. Pass the same value to `nightly-issue.yml`'s `runner`. What a caller naming its own gives up: [Where it runs](#where-it-runs).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `setup-command`              | `""`     | Shell code the static job runs under `bash -e -o pipefail` just before the install, for a runner that starts without what the suite needs from the machine (the gates before it still need Docker), bounded at five minutes and safe to run twice. Refused when `runner` is empty or is `self-hosted`, `linux` or `x64`, in any case: those name the fleet's own runners.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `seal-setup`                 | `false`  | Sets the machine up for the sealed suite just before `setup-command`: installs `bubblewrap` with apt and writes over and loads the AppArmor profile `/etc/apparmor.d/bwrap`, which lets every user of the machine create a user namespace through `/usr/bin/bwrap`, all under `sudo -n`. For a fresh Ubuntu 24.04 machine with passwordless sudo; [Where it runs](#where-it-runs). Refused on the fleet's own runners, as `setup-command` is, and beside a `test-network` reason.                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `affected`                   | `false`  | Runs the `typecheck` lane over the packages a pull request changed, via turbo's `--affected` with `TURBO_SCM_BASE` set to the pull request's base commit. Needs `turbo.json` at the root and is refused without one; ignored on a push, where `main` stays the full run.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `database`                   | `none`   | `postgres` adds the database job: an empty Postgres, the migrations replayed onto it twice, the app booted against the result, its route table held to the base ref's, and generated requests sent to every route it serves. `external` says a workflow wrapping this one runs the database gates in that job's place. `none` is a repo with no schema. Anything but `none` makes `db:migrate` part of the repo contract; anything outside the three is refused.                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `compose`                    | `false`  | Holds `docker-compose.yml` to the deployment shape.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `mutation-lane`              | `false`  | Mutates the domain files this branch changed and fails on a mutant its own lines left undetected, on a run whose suite was already failing unmutated, or on one that graded only part of what it mutated. Refuses a `bunfig.toml` that sets `[test] retry`, which bun's command line cannot switch off and which would grade a mutant on whichever try passed. Reads the pure domain from the `boundaries/elements` entry typed `domain`; needs `@stryker-mutator/core` and `@hughescr/stryker-bun-runner` among the repo's devDependencies, a `node` on the runner's PATH that every package they load accepts in `engines.node`, and a `TMPDIR` that, with every directory above it, is owned by the runner's user or root and not writable by group or others without the sticky bit; a run that exits without a report on a runner lacking either names the one it lacks as a likely cause. |
+| `mutation-floor`             | `""`     | The mutation score the changed domain files must hold, as a fraction between 0 and 1. Empty publishes the score and enforces nothing. Needs `mutation-lane: true`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `mutation-tests`             | `""`     | The test files that grade the pure domain, as glob patterns relative to the working directory, one per line; the lane runs exactly the files they name instead of every test file in the project. A pattern that names nothing, reaches outside the working directory or names a file `bunfig.toml` ignores is refused. Needs `mutation-lane: true`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `mutation-case-timeout`      | `""`     | How long one test case may run in the mutation lane before bun fails it, in milliseconds from 1 to 540000, the lane's whole run. Stryker's deadline for a mutant is 1.5 × what its tests took unmutated, plus this, so a timeout there means a mutant that hangs. Empty is 60000. Needs `mutation-lane: true`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `duplicate-code`             | `false`  | Fails on a run of twelve or more lines, comments and whitespace aside, that this branch wrote and that also appears elsewhere in the repo's source. Kept by `// duplicate-code-allow -- <reason>` on the clone's first line or the line above; a file `.gitattributes` marks `linguist-generated` is not read. Needs the base ref, which `fetch-depth: 0` gives it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `upgrade-gate`               | `false`  | Also proves that a database upgraded from the base ref's migrations reaches the schema a fresh one gets. Needs `database: postgres`; for repos whose database is deployed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `semantic-fixtures`          | `""`     | A directory of the repo's own holding the rows a deployed database already has, as base-compatible SQL, each with the assertion the current contract makes about them: written into the base ref's replay and graded after this branch's migrations run over them. Needs `upgrade-gate: true`. Needs `database: postgres`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `contract-exemptions`        | `""`     | Repo-contract facts this repo is structurally unable to satisfy, space-separated. A marketing site names `docs-spine`; a repo being wound down names `lifecycle-retire`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `data-jobs-external`         | `""`     | Where the deployment already runs a live repo's backup and restore drill, when they are not this repo's own scripts — the job, its schedule and the runbook. Empty asks for `scripts/backup.sh` and `scripts/restore-drill.sh` with their units. The reason is the waiver, so there is no way to claim it without naming the jobs.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `operations-timed-otherwise` | `""`     | Why a live repo that serves HTTP and owns a database is not timed by [request timing](docs/exports/request-timing.md): how its operations are timed instead, or that it serves nothing a connector covers, and what it serves. Empty asks for a `bun test` file importing `@zerefukun/dev-config/request-timing/conformance`, and where a manifest ships `effect`, one importing `@zerefukun/dev-config/request-timing/conformance/effect`. The reason is the waiver of both; it is refused on a repo that does not owe the test or that has a test importing either.                                                                                                                                                                                                                                                                                                                           |
+| `stack-allowlist`            | `""`     | Packages this repo keeps against the stack denylist, as `<package> -- why` entries, one per line; an entry is refused when it carries no reason, when nothing here declares the package any more, or when the denylist has stopped denying it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `backfill-seed`              | `""`     | Shell code putting a database into the state this repo's backfill was written for. Set it with `backfill-command` or not at all. Needs `database: postgres`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `backfill-command`           | `""`     | The backfill, as shell code: run twice against the state `backfill-seed` wrote, in a database of the check's own, with the data compared either side of the second run. Needs `database: postgres`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `start-command`              | `""`     | How the boot gate starts the app. Empty takes `bun run start`, applied by the database job rather than declared here, so that the guard can tell a caller who passed this from one who did not. Needs `database: postgres`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `health-url`                 | `""`     | What the boot gate polls until it answers 200. Empty takes `http://localhost:${PORT}/api/health`, applied by the database job — `PORT` is the port that job allocates, for the reason "Where it runs" above gives. Needs `database: postgres`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `probe-command`              | `""`     | A command of the repo's own, run as shell against the booted app after it answers its health route, with the app's URL in `HEALTH_URL`. Its stdout is the verdict: every line it writes there is one problem, whatever it exits with. Needs `database: postgres`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `probe-timeout`              | `""`     | How many seconds `probe-command` gets before it is killed. Empty takes the bound `db-gate/probe.ts` declares — 120 seconds today — which is where that number and the argument for it live. Needs `probe-command`. Needs `database: postgres`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `timestamp-allowlist`        | `""`     | `schema.table.column -- why` entries whose value really is a wall-clock reading rather than an instant, one per line; an entry is refused when it carries no reason, when the schema has no column of that name, or when that column is no longer a wall-clock one. Needs `database: postgres`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `fuzz-seed`                  | `""`     | The seed the route fuzzer generates from: paste the number a failing run printed to send that run again. Empty derives one from the run's id, so a re-run searches somewhere new. Needs `database: postgres`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `db-gate-evidence`           | `""`     | The artifact name for the route-log snapshot, the route table the committed snapshot must hold, the backfill check's three data dumps, the fuzzer's report and the app's output, for a matrix that runs more than one leg. Empty takes `db-gate`'s own name, which is where that default lives. Needs `database: postgres`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `route-allowlist`            | `""`     | Routes the fuzzer sends no generated request to, as `METHOD /path -- why` entries, one per line; one without a reason, one that is not a route and one naming a route the app does not serve are each refused. Needs `database: postgres`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `route-retire`               | `""`     | Routes this repo has deliberately stopped serving, as `METHOD /path -- why` entries matching the base ref's `routes.snapshot.json`, one per line. Graded where the `lifecycle` field says `live`, which is where the base ref's routes are held at all; an entry without a reason, one the base ref never served, one the app still serves, and the whole input on a repo that holds nothing are all refused. Needs `database: postgres`.                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `test-network`               | `""`     | Why this repo's suite has to reach a real network. Empty runs the suite sealed in a network namespace with nothing but loopback in it, so a live call fails where it is written. The reason is the input, and it is read in review like the reason on a lint directive.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `test-suite-evidence`        | `""`     | The artifact name for the junit report, for a matrix that runs more than one leg. Empty takes `test-suite`'s own name, which is where that default lives.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 
 Both evidence names default to a constant, and an artifact name may be claimed
 once per run — so a caller that runs `check.yml` as a **matrix** has to give each
-entry its own `db-gate-evidence` and `test-suite-evidence`, or the second entry to
+leg its own `db-gate-evidence` and `test-suite-evidence`, or the second leg to
 upload fails on the duplicate. The two have to differ from each other as well as
-between entries: one value used for both hands a single entry's static and database
+between legs: one value used for both hands a single leg's static and database
 jobs the same artifact name, which is the same collision one job later. Prefix
-with the input's own name — `db-gate-evidence-<entry>` — and both are covered.
+with the input's own name — `db-gate-evidence-<leg>` — and both are covered.
 
 The defaults are constants deliberately: the alternative is deriving them from
 the matrix index, which GitHub does not
@@ -2459,8 +2441,11 @@ into the replay that input adds, and `probe-timeout` is refused without
 `probe-command`, since on its own it bounds nothing. `mutation-floor`,
 `mutation-tests` and `mutation-case-timeout` are refused without
 `mutation-lane: true` on the same argument,
-and `build-cache` without
-`build: true`, since the paths it names are kept around that build.
+`build-cache` without
+`build: true`, since the paths it names are kept around that build, and
+`setup-command` and `seal-setup: true` without a `runner` other than the fleet's
+own, since both are for a machine the caller provisions, and `seal-setup: true`
+beside a `test-network` reason, since that suite runs unsealed.
 
 The call is pinned by commit SHA with the release as the trailing comment — the
 same contract the actions inside it carry, and the reason a change here reaches
@@ -2486,7 +2471,9 @@ can see.
 In order, the pinned workflow runs the gitleaks scan, the declarative gates
 (repo contract, stack denylist, the workflow lint, suppression hygiene, the
 duplicate-code gate when asked, shellcheck over the repo's own scripts, and the
-compose lint when asked), `bun install` — carrying the key
+compose lint when asked), the seal's setup under `seal-setup: true`, the
+caller's `setup-command` when it names one,
+`bun install` — carrying the key
 for a private git dependency where the caller passed one — the optional build,
 `format:check`, `lint`, `typecheck`, `knip`, the test suite, the assertion that
 the suite ran, and — where the repo asks for it — the mutation lane over the
@@ -2506,17 +2493,14 @@ rather than after a full dependency resolution.
 The steps that are shell or a script rather than a `bun run` live in
 `.github/actions/` as composite actions — `secret-scan`, `repo-contract`,
 `stack-gate`, `suppression-hygiene`, `duplicate-code`, `shell-scripts`,
-`compose-lint`, `install`, `build`, `services`, `test-suite`, `mutation-lane`,
-`db-gate`, `lint-workflows`, and `test-suite/floor`, the coverage floor over a
-sharded suite's legs — so the workflow above and any repo that has to
-run the same thing outside it share one copy. `install`, `build` and
-`services` are the three that are not gates. `install` and `build` are actions
-for a reason of their own: both jobs run them, so one copy serves both where a
-copy per job could rot untested. `install` is
+`compose-lint`, `install`, `build`, `test-suite`, `mutation-lane`, `db-gate`,
+`lint-workflows` — so the workflow above and any repo that has to run the same thing outside it
+share one copy. `install` and `build` are the two that are not gates, and are
+actions for a reason of their own: both jobs run them, so one copy serves both
+where a copy per job could rot untested. `install` is
 `bun install --frozen-lockfile` plus the credential a private git dependency
 needs; `build` is `bun run build` with the paths `build-cache` names restored
-before it and saved after it. `services` is a job's throwaway servers, under
-"Where it runs".
+before it and saved after it.
 `check.yml` references them by full path and SHA rather than `./`: inside a
 called workflow a relative `uses:` resolves against the _caller's_ checkout, and
 the alternative — checking this repo out into the caller's workspace — puts its
@@ -2541,12 +2525,12 @@ The matching scripts:
 
 Everything the workflow reaches for is pinned by content, not by a name someone
 else can repoint: actions and the workflow call by commit SHA, the gitleaks
-archive by SHA-256. The tag in the trailing comment is the label and the hash
-is the contract; Renovate moves both together. The one thing the workflow runs
-that it does not pin by content is the servers and Node the jobs run: Postgres is
-the image's, Redis is installed by the `services` action from Ubuntu's archive,
-unpinned, with the major check in `services.ts` as the guard, and Node is
-`node-version: 24` from the image's tool cache.
+archive by SHA-256, the Postgres and Redis service images by digest. The tag in
+the trailing comment — or beside the digest, for the images — is the label and
+the hash is the contract; Renovate moves both together. Service images are
+written `postgres:16-alpine@sha256:…` rather than digest-only because that is
+the form its docker datasource maintains, and the manager reads a job's
+`services:` block for exactly this.
 
 The secret scan downloads the released binary instead of using
 `gitleaks/gitleaks-action`, which since v2 is not open source: it ships under a
@@ -2688,9 +2672,9 @@ from `https://api.github.com/meta`, fetched over TLS from the host the clone is
 about to reach; a copy pinned in this repo would outlive GitHub's next rotation
 and take every consumer's install down with it until the pin moved. The call
 carries the job's own `github.token`, because unauthenticated that endpoint
-allows **60 calls an hour per IP**, shared by every job GitHub runs from that
-address, against 5,000 with a credential (measured 2026-09-11,
-`x-ratelimit-limit`), and a 403 there fails an install that has nothing wrong with it. `contents: read`,
+allows **60 calls an hour per IP** — which every runner on one host shares —
+against 5,000 with a credential (measured 2026-09-11, `x-ratelimit-limit`), and
+a 403 there fails an install that has nothing wrong with it. `contents: read`,
 which `check.yml` already declares, is enough. Each key is written under both
 names GitHub answers on — `github.com` and `[ssh.github.com]:443`, which serve
 identical keys — since a machine whose outbound `:22` is closed reaches the
@@ -2749,8 +2733,9 @@ on:
     branches: [main]
   pull_request:
   schedule:
-    # 02:00 UTC is the fleet's slot: after the day's work, so a red nightly
-    # is waiting when the next day starts.
+    # 02:00 UTC is the fleet's slot: after the day's work, and finished well
+    # before the fleet runners' box's 04:00 reboot window. The runner slice these jobs share
+    # is CPU-capped, so the repos in it queue rather than compete.
     - cron: "0 2 * * *"
 
 permissions:
@@ -2780,6 +2765,9 @@ jobs:
       result: ${{ needs.check.result }}
 ```
 
+A caller that hands `check.yml` a `runner` hands `nightly-issue.yml` the same
+one, so the filing runs on the kind of machine the check did.
+
 **Why the filing is not a job inside `check.yml`.** A job inside a called
 workflow that asks for a permission its caller has not granted does not merely
 lose it — it makes the whole run invalid before any job starts, and neither
@@ -2802,9 +2790,8 @@ occurred in 60 days"
 ([events that trigger workflows](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows));
 the same page adds that a fork of a public repository has its scheduled
 workflows disabled by default. Nothing there applies to a private repository,
-so a private caller's schedule keeps running through however quiet a month
-gets. This repository is public, so its own nightly in `ci.yml` is the one
-that sixty quiet days disable.
+and of the repos that call this workflow only `dev-config-db` is public — so for
+every other one the schedule keeps running through however quiet a month gets.
 Re-enabling a disabled one is a button on the workflow's page in the Actions
 tab.
 
@@ -2843,9 +2830,8 @@ and filing on one is how a repo collects a duplicate issue a night.
 ### Where each gate is written down
 
 `repo-contract`, `stack-gate`, `lint-workflows`, `suppression-hygiene`,
-`duplicate-code`, `shell-scripts`, `compose-lint` and `mutation-lane` run in the
-static job, and `test-suite` does too unless `test-shards` splits it into the
-`suite` job's legs; `db-gate` is the
+`duplicate-code`, `shell-scripts`, `compose-lint`, `test-suite` and
+`mutation-lane` run in the static job; `db-gate` is the
 database job, and the route compatibility floor and the route fuzzer are steps
 of it. Each
 but `lint-workflows` has its page under [`docs/gates/`](docs/gates/), listed in
@@ -2874,7 +2860,7 @@ concurrency:
 
 jobs:
   lighthouse:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -2908,10 +2894,10 @@ exact = true
 
 `exact`, and not `saveExact`: bun reads the first and ignores the second, so a
 repo declaring the second pins nothing while carrying the field that says it
-does. Probed as a matched pair on bun 1.3.11, 1.4.0, 1.4.4 and 1.5.0, the floor
-the repo contract holds a repo to, with `HOME` neutralised so no user bunfig
-decides it — `bun add lodash` writes `4.18.1` under `exact = true` on each, and
-`^4.18.1` under `saveExact = true` on each, exactly as declaring neither does. The repo contract
+does. Probed as a matched pair on both ends of the range this fleet runs, with
+`HOME` neutralised so no user bunfig decides it — `bun add lodash` writes
+`4.18.1` under `exact = true` on bun 1.3.11 and 1.4.0, and `^4.18.1` under
+`saveExact = true` on both, exactly as declaring neither does. The repo contract
 grades the key bun actually reads.
 
 A package published minutes ago cannot be installed, so a compromised release

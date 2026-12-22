@@ -1,20 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { chmod, readdir, readlink, realpath, symlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
+import { record } from "../.github/actions/_lib/gate.ts";
 import { BUNS } from "./buns.ts";
-import {
-  ACTION,
-  CANNOT_SEAL,
-  floored,
-  PATH,
-  type Run,
-  SEAL,
-  standIn,
-  STEP,
-  stepped,
-} from "./test-suite-step.ts";
-import { forbidSudo } from "./stand-in.ts";
-import { materialise, SPAWNED_CASE_MS, type Tree } from "./tree.ts";
+import { materialise, scratch, SPAWNED_CASE_MS, type Tree } from "./tree.ts";
 
 /**
  * The gate is a shell script in a composite action, so the suite runs that
@@ -23,20 +13,71 @@ import { materialise, SPAWNED_CASE_MS, type Tree } from "./tree.ts";
  * is the whole of what this gate claims.
  */
 
+const ACTION = new URL("../.github/actions/test-suite/action.yml", import.meta.url).pathname;
+
+const STEP = await (async (): Promise<string> => {
+  const document = Bun.YAML.parse(await Bun.file(ACTION).text());
+  const steps = record(record(document)["runs"])["steps"];
+  const scripts = (Array.isArray(steps) ? steps : [])
+    .map((step) => record(step)["run"])
+    .filter((run): run is string => typeof run === "string");
+  const [script, ...rest] = scripts;
+  if (script === undefined || rest.length > 0) {
+    throw new Error(`test-suite has ${scripts.length} run steps, not one`);
+  }
+  return script;
+})();
+
+interface Run {
+  readonly status: number;
+  readonly output: string;
+  /** The junit the run wrote, or nothing when it never got that far. */
+  readonly report: string | undefined;
+  /** The fixture the step ran in, which is also its `RUNNER_TEMP`. */
+  readonly root: string;
+}
+
+const PATH = process.env["PATH"] ?? "";
+
+/** How both of the step's refusals to seal begin. */
+const CANNOT_SEAL = "::error::the suite is run sealed in a network namespace";
+
 /**
- * The step on a machine that can seal a run, which every case but the one
+ * The step against a suite of its own, with the runner's temp directory pointed
+ * at the fixture — the junit report the step reads is per-run, and two cases
+ * sharing one would grade each other's. The step calls `bun` and `bwrap` by
+ * name, so which ones it gets is a fact about `path`.
+ */
+async function stepped(tree: Tree, network: string, path: string, nightly: string): Promise<Run> {
+  const root = await materialise(tree);
+  const proc = Bun.spawn(["bash", "-c", STEP], {
+    cwd: root,
+    env: { ...process.env, PATH: path, RUNNER_TEMP: root, TEST_NETWORK: network, NIGHTLY: nightly },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [out, err] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+  ]);
+  const status = await proc.exited;
+  const report = Bun.file(join(root, "junit.xml"));
+  return {
+    status,
+    output: out + err,
+    report: (await report.exists()) ? await report.text() : undefined,
+    root,
+  };
+}
+
+/**
+ * The step on a machine that can seal a run, which every case but the two
  * about the refusal needs. A refusal throws with the step's own words: most
  * cases here grade a run that fails, and would pass over one that never
  * started.
  */
-async function ran(
-  tree: Tree,
-  network = "",
-  path = PATH,
-  nightly = "false",
-  around: (root: string) => Promise<Record<string, string>> = () => Promise.resolve({}),
-): Promise<Run> {
-  const run = await stepped(tree, network, path, nightly, around);
+async function ran(tree: Tree, network = "", path = PATH, nightly = "false"): Promise<Run> {
+  const run = await stepped(tree, network, path, nightly);
   if (run.output.includes(CANNOT_SEAL)) {
     throw new Error(`this machine cannot seal a run, which this suite needs:\n${run.output}`);
   }
@@ -44,9 +85,9 @@ async function ran(
 }
 
 /**
- * A suite that calls a live host. Its case names its limit: a call cut short
- * by a limit fails the suite as a sealed one would, and an unsealed step would
- * pass for sealed.
+ * A suite that calls a live host. Its case names its limit for the reason
+ * `GRANDCHILD`'s does: a call cut short by a limit fails the suite as a sealed
+ * one would, and an unsealed step would pass for sealed.
  */
 const REACHES: Tree = {
   "reaches.test.ts": `import { expect, test } from "bun:test";
@@ -77,53 +118,85 @@ test("calls itself", async () => {
 };
 
 /**
- * How many processes are still running this fixture's suite. The junit path is
- * in `bun test`'s own argv and is unique to the fixture, so it names this run's
- * tree and no other suite's — including the one asking the question.
+ * The command line of every process whose working directory is `root`, which
+ * is every process of a suite the step started there, at whatever depth, and
+ * the step itself. A process that exits while it is being read, and another
+ * user's, whose directory is not ours to read, are not this suite's.
  */
-async function running(marker: string): Promise<number> {
-  const found = Bun.spawn(["pgrep", "-f", marker], { stdout: "pipe", stderr: "ignore" });
-  const listed = await new Response(found.stdout).text();
-  await found.exited;
-  return listed.split("\n").filter((line) => line.trim() !== "").length;
+async function processesIn(root: string): Promise<string[]> {
+  const found: string[] = [];
+  for (const name of await readdir("/proc")) {
+    if (!/^\d+$/.test(name)) continue;
+    try {
+      if ((await readlink(`/proc/${name}/cwd`)) !== root) continue;
+      found.push((await Bun.file(`/proc/${name}/cmdline`).text()).replaceAll("\0", " ").trim());
+    } catch (error) {
+      const code = error instanceof Error && "code" in error ? error.code : undefined;
+      if (code === "ENOENT" || code === "ESRCH" || code === "EACCES") continue;
+      throw error;
+    }
+  }
+  return found;
 }
 
 /**
- * Polls until the count settles where the case needs it, or gives up and
- * returns what it last saw so the assertion reads the real number.
+ * Polls until the list settles where the case needs it, or gives up and
+ * returns what it last saw so the assertion reads the real list.
  *
  * Real time on purpose: what is being measured is a signal crossing several
  * processes, which no clock this suite could inject has any part in.
  */
-async function settles(marker: string, wanted: (count: number) => boolean): Promise<number> {
-  let count = await running(marker);
-  for (let attempt = 0; attempt < 100 && !wanted(count); attempt += 1) {
-    // oxlint-disable-next-line anti-slop/no-real-timers -- the subject is a real SIGTERM reaching a real process tree; there is no virtual clock a signal is delivered on
+async function settles(root: string, wanted: (seen: string[]) => boolean): Promise<string[]> {
+  let seen = await processesIn(root);
+  for (let attempt = 0; attempt < 100 && !wanted(seen); attempt += 1) {
+    // oxlint-disable-next-line anti-slop/no-real-timers -- the subject is a real signal reaching a real process tree; there is no virtual clock a signal is delivered on
     await Bun.sleep(50);
-    count = await running(marker);
+    seen = await processesIn(root);
   }
-  return count;
+  return seen;
 }
 
-/** A suite that outlives the step unless something takes it down with it. */
-const SLOW: Tree = {
-  "slow.test.ts": `import { expect, test } from "bun:test";
+/**
+ * A suite run through its `test` script that leaves a grandchild running,
+ * which is the tree a signal to the step does not reach on its own: bwrap
+ * passes none on, and `bun run` sits between the step and `bun test`. Its case
+ * names a limit past its sleep rather than taking the one the step gives,
+ * because a suite that timed itself out would leave the cases below passing on
+ * a step that ends nothing.
+ */
+const GRANDCHILD: Tree = {
+  "package.json": JSON.stringify({ name: "spawns", scripts: { test: "bun test" } }),
+  "spawns.test.ts": `import { expect, test } from "bun:test";
 
-test("takes its time", async () => {
+test("leaves a grandchild running", async () => {
+  Bun.spawn(["bash", "-c", "sleep 300; true"]);
   await Bun.sleep(30000);
+  expect(1).toBe(1);
+}, ${SPAWNED_CASE_MS});
+`,
+};
+
+/** A suite that says who ran it, where, and with what environment. */
+const WHERE: Tree = {
+  "where.test.ts": `import { expect, test } from "bun:test";
+
+test("says where it ran", () => {
+  const where = { uid: process.getuid(), cwd: process.cwd(), path: process.env.PATH, marker: process.env.RUNNER_TEMP };
+  console.log(\`where=\${JSON.stringify(where)}\`);
   expect(1).toBe(1);
 });
 `,
 };
 
-/** A suite that prints the groups it runs in. */
-const GROUPS: Tree = {
-  "groups.test.ts": `import { expect, test } from "bun:test";
+/** A suite that looks its own child up in `/proc` by the pid it was handed. */
+const OWN_PROC: Tree = {
+  "proc.test.ts": `import { expect, test } from "bun:test";
 
-test("reads its groups", () => {
-  const groups = Bun.spawnSync(["id", "-G"]).stdout.toString().trim();
-  console.log(\`groups=\${groups}\`);
-  expect(groups).not.toBe("");
+test("finds its child", async () => {
+  const child = Bun.spawn(["sleep", "5"]);
+  const line = await Bun.file(\`/proc/\${child.pid}/cmdline\`).text();
+  child.kill();
+  expect(line.replaceAll("\\0", " ").trim()).toBe("sleep 5");
 });
 `,
 };
@@ -166,25 +239,40 @@ describe("the sealed lane", () => {
   });
 
   test("a suite that reaches nothing passes sealed", async () => {
-    const { status, reportUid } = await ran(CLEAN);
-    expect(status).toBe(0);
-    // And comes back out as the user who started it. The hop that does this is
-    // one line of the step, and dropping it leaves a run that still passes.
-    const self = process.getuid?.();
-    expect(self).toBeNumber();
-    expect(reportUid).toBe(self);
+    expect(await ran(CLEAN)).toMatchObject({ status: 0 });
   });
 
-  // The wrong implementation keeps the invoker's supplementary groups, and on
-  // the hosted image one of them is `docker`: the daemon's socket is a file
-  // the namespace does not scope, and the daemon reaches the network.
-  test("a sealed suite runs in the invoker's primary group and no other", async () => {
-    const invoker = Bun.spawnSync(["id", "-G"]).stdout.toString().trim().split(" ");
-    // An invoker in one group cannot tell the two apart, and fails saying so.
-    expect(invoker.length).toBeGreaterThan(1);
-    const { status, output } = await ran(GROUPS);
+  // The seal changes the network and nothing else the suite can be told
+  // apart by. A seal taken as root would write the suite's files root-owned
+  // into a workspace the steps after it still write to, and one that reset the
+  // environment would drop the runner's variables, its PATH, and with it the
+  // runner's bun, which the step finds there. RUNNER_TEMP is the marker: the
+  // runner sets it and nothing in the seal does.
+  test("a sealed suite runs as the step's user, where the step is, with its environment", async () => {
+    const { status, output, root } = await ran(WHERE);
     expect(status).toBe(0);
-    expect(output).toContain(`groups=${process.getgid?.() ?? ""}\n`);
+    const said = /^where=(.*)$/m.exec(output)?.[1];
+    expect(said).toBeString();
+    expect(JSON.parse(said ?? "")).toEqual({
+      uid: process.getuid?.(),
+      cwd: await realpath(root),
+      path: PATH,
+      marker: root,
+    });
+  });
+
+  // The suite's pids are its process namespace's, so its `/proc` has to be that
+  // namespace's too: under the host's, the pid a suite is handed for its own
+  // child names some other process of the machine, or none.
+  test("a pid the sealed suite is handed names that process in its /proc", async () => {
+    expect(await ran(OWN_PROC)).toMatchObject({ status: 0 });
+  });
+
+  // Nothing here may need more of the runner than the user it already is: a
+  // grant that lets one job's command run as root is one every job on that
+  // runner can use for anything (dev-config#168).
+  test("no command of the step runs as anyone else", async () => {
+    expect(await Bun.file(ACTION).text()).not.toMatch(/\b(sudo|su|doas|pkexec|runuser|setpriv)\b/);
   });
 
   test("a reason made of whitespace is no reason, and the seal holds", async () => {
@@ -211,96 +299,124 @@ describe("the sealed lane", () => {
       expect(status).not.toBe(0);
     },
   );
-  // The runner cancels a step by signalling the process it started and nothing
-  // else, so what the step does with that signal decides whether the suite goes
-  // with it. Left in the foreground, `bun test` outlives the shell that started
-  // it — inside a namespace nothing can see into, on a machine about to be
-  // reclaimed.
-  test("a cancelled step takes the suite down with it", async () => {
-    forbidSudo(PATH);
-    const root = await materialise(SLOW);
-    const marker = join(root, "junit.xml");
+  // The runner ends a step by signalling the process it started and nothing
+  // else: SIGINT, then SIGTERM, then SIGKILL, whether the run was cancelled or
+  // ran out of its time. So each signal, sent alone, has to take the suite's
+  // whole tree with it, grandchild included, wherever in the sequence the
+  // step dies.
+  test.each([
+    ["SIGINT, which begins both a cancel and a run out of its time", "SIGINT"],
+    ["SIGTERM", "SIGTERM"],
+    ["SIGKILL", "SIGKILL"],
+  ] as const)("a step ended by %s leaves nothing of its suite running", async (_how, signal) => {
+    const root = await realpath(await materialise(GRANDCHILD));
     const proc = Bun.spawn(["bash", "-c", STEP], {
       cwd: root,
-      env: {
-        ...process.env,
-        GITHUB_ACTION_PATH: dirname(ACTION),
-        RUNNER_TEMP: root,
-        TEST_NETWORK: "",
-        NIGHTLY: "false",
-        SHARD: "",
-      },
+      env: { ...process.env, RUNNER_TEMP: root, TEST_NETWORK: "", NIGHTLY: "false" },
       stdout: "ignore",
       stderr: "ignore",
     });
 
-    expect(await settles(marker, (count) => count > 0)).toBeGreaterThan(0);
-    proc.kill("SIGTERM");
+    expect(await settles(root, (seen) => seen.includes("sleep 300"))).toContain("sleep 300");
+    proc.kill(signal);
     await proc.exited;
-    expect(await settles(marker, (count) => count === 0)).toBe(0);
+    expect(await settles(root, (seen) => seen.length === 0)).toEqual([]);
   });
 });
 
-/** Each call the stand-in took, as its argument list. */
-async function calls(root: string): Promise<string[][]> {
-  const log = await Bun.file(join(root, "seal.calls")).text();
-  return log
-    .split("--end--\n")
-    .filter((call) => call !== "")
-    .map((call) => call.split("\n").filter((word) => word !== ""));
+/**
+ * A runner whose PATH holds no bwrap: every directory on this one that holds
+ * one, stood in for by a directory of links to all it holds but that.
+ */
+async function withoutBwrap(): Promise<string> {
+  const entries: string[] = [];
+  for (const entry of PATH.split(":")) {
+    if (!(await Bun.file(join(entry, "bwrap")).exists())) {
+      entries.push(entry);
+      continue;
+    }
+    const shadow = await scratch();
+    for (const name of await readdir(entry)) {
+      if (name !== "bwrap") await symlink(join(entry, name), join(shadow, name));
+    }
+    entries.push(shadow);
+  }
+  return entries.join(":");
 }
 
-const READS_TMPDIR: Tree = {
-  "tmpdir.test.ts": `import { expect, test } from "bun:test";
+/**
+ * A bwrap the kernel refuses a user namespace, as it answers: a copy of
+ * bubblewrap 0.9.0 outside the AppArmor profile that lets `/usr/bin/bwrap`
+ * create one, on Ubuntu 24.04 with kernel.apparmor_restrict_unprivileged_userns
+ * at 1, said exactly this and exited 1 (tcs-hetzner, 2026-11-20).
+ */
+async function refusedBwrap(): Promise<string> {
+  const dir = await scratch();
+  await Bun.write(
+    join(dir, "bwrap"),
+    "#!/bin/sh\necho 'bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted' >&2\nexit 1\n",
+  );
+  await chmod(join(dir, "bwrap"), 0o755);
+  return `${dir}:${PATH}`;
+}
 
-test("reads its TMPDIR", () => {
-  console.log(\`tmpdir=\${process.env.TMPDIR ?? "(unset)"}\`);
-  expect(1).toBe(1);
-});
-`,
-};
-
-// The wrong implementations: a bare `sudo unshare --net …`, which runs the
-// suite as root rather than through the helper; a call that drops TMPDIR, so a
-// runner whose /tmp is noexec has every suite that runs a fixture it wrote
-// fail inside the seal; a probe that asks sudo for something other than the
-// helper, which passes on a runner the run itself then fails on; and an unset
-// TMPDIR handed as an empty string, which a process reads as no directory.
-describe("the call the step makes to the seal", () => {
-  test("is the helper, handed this PATH and TMPDIR, and the suite sees that TMPDIR", async () => {
-    const { root, handed, status, output } = await ran(READS_TMPDIR, "", PATH, "false", standIn());
-    expect(status).toBe(0);
-    expect(output).toContain(`tmpdir=${handed["TMPDIR"] ?? ""}`);
-    const [probe, run] = await calls(root);
-    const head = [
-      "--non-interactive",
-      SEAL,
-      "--path",
-      handed["PATH"] ?? "",
-      "--tmpdir",
-      handed["TMPDIR"] ?? "",
-      "--",
-    ];
-    expect(probe).toEqual([...head, "true"]);
-    expect(run?.slice(0, head.length + 3)).toEqual([...head, "env", "bun", "test"]);
+// What the runner lacks is named before the suite starts, rather than read
+// off a suite that failed for a reason it never wrote, and so is the input
+// that sets it up on a machine of the caller's own.
+describe("a runner that cannot seal", () => {
+  test("with no bubblewrap is told to install it, and the suite never runs", async () => {
+    const { status, output, report } = await stepped(CLEAN, "", await withoutBwrap(), "false");
+    expect(output).toContain(`${CANNOT_SEAL}, which needs bubblewrap on the runner`);
+    expect(output).toContain("check.yml's seal-setup: true does");
+    expect(report).toBeUndefined();
+    expect(status).not.toBe(0);
   });
 
-  test("hands an unset or empty TMPDIR as /tmp, which is what a process reads it as", async () => {
-    const { root, status } = await ran(READS_TMPDIR, "", PATH, "false", async (at) => {
-      const handed = await standIn()(at);
-      return { PATH: handed["PATH"] ?? "", TMPDIR: "" };
-    });
-    expect(status).toBe(0);
-    const [probe] = await calls(root);
-    expect(probe?.slice(4, 6)).toEqual(["--tmpdir", "/tmp"]);
-  });
-
-  test("fails the step by name when the helper cannot take the namespace", async () => {
-    const { status, output } = await stepped(READS_TMPDIR, "", PATH, "false", standIn(true));
-    expect(output).toContain("the ci-seal helper could not take one");
+  test("whose bubblewrap is refused a namespace says so in bwrap's words, and the suite never runs", async () => {
+    const { status, output, report } = await stepped(CLEAN, "", await refusedBwrap(), "false");
+    expect(output).toContain("bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted");
+    expect(output).toContain("bwrap has to be allowed to create a user namespace");
+    expect(output).toContain("check.yml's seal-setup: true writes one");
+    expect(report).toBeUndefined();
     expect(status).not.toBe(0);
   });
 });
+
+/**
+ * A repo's coverage floor and a module the suite barely touches. The floor is
+ * per-file, so this one file decides the run; the bunfig is the fixture's own
+ * because a tree with none is a tree bun collects over and floors at nothing.
+ */
+function floored(covered: boolean, collection = ""): Tree {
+  return {
+    "bunfig.toml": `[test]\n${collection}coverageThreshold = { lines = 0.9, functions = 0.9 }\ncoverageSkipTestFiles = true\n`,
+    "lib.ts": `export function reached(): number {
+  return 1;
+}
+
+export function unreached(n: number): number {
+  const doubled = n * 2;
+  const shifted = doubled - 3;
+  return shifted;
+}
+`,
+    "lib.test.ts": `import { expect, test } from "bun:test";
+import { reached, unreached } from "./lib.ts";
+
+test("reached", () => {
+  expect(reached()).toBe(1);
+});
+${
+  covered
+    ? `
+test("unreached", () => {
+  expect(unreached(2)).toBe(1);
+});
+`
+    : ""
+}`,
+  };
+}
 
 describe("the budget a nightly gets", () => {
   /** A suite that reports what the run gave it, which is the whole of what the budget is. */
@@ -315,11 +431,8 @@ test("reads its budget", () => {
 `,
   };
 
-  // The variables have to cross the seal, which promises the command its PATH
-  // and TMPDIR and nothing else: the whole reason they are written into the
-  // `env` the sealed command runs rather than exported. A run where they were
-  // dropped is a nightly that searched exactly as far as an ordinary run and
-  // said it had searched fifty times further.
+  // A run where they were dropped is a nightly that searched exactly as far as
+  // an ordinary run and said it had searched fifty times further.
   test("reaches the suite through the seal", async () => {
     const { status, output } = await ran(BUDGETED, "", PATH, "true");
     expect(status).toBe(0);

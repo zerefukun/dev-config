@@ -18,8 +18,8 @@ import { createTypeEnvironment, resolveType } from "../shared/types.js";
 
 /**
  * The annotation a parameter carries, wherever the pattern put it: a parameter
- * property wraps one, a rest element holds its own or defers to the binding
- * underneath, and a default leaves it on that binding.
+ * property wraps one, a rest element and a default each hold their own or defer
+ * to the binding underneath.
  * @param {Parameter} parameter
  * @returns {ESTree.TSTypeAnnotation | null | undefined}
  */
@@ -29,7 +29,7 @@ function parameterAnnotation(parameter) {
     return parameter.typeAnnotation ?? parameterAnnotation(parameter.argument);
   }
   if (parameter.type === "AssignmentPattern") {
-    return parameter.left.typeAnnotation;
+    return parameter.typeAnnotation ?? parameter.left.typeAnnotation;
   }
   return parameter.typeAnnotation;
 }

@@ -569,7 +569,8 @@ async function verdict(
   path: string,
   where: Where,
 ): Promise<string[]> {
-  await using _held = WRITING ? await lock(`${path}.lock`, LOCK_PATIENCE_MS) : null;
+  await using held = WRITING ? await lock(`${path}.lock`, LOCK_PATIENCE_MS) : null;
+  void held;
   const file = await ceilingsAt(path);
   const stored = entryIn(file, where.key, `${where.ceilings} › ${JSON.stringify(where.key)}`);
   if (stored?.kind === "hand edited") return [handEdited(where)];

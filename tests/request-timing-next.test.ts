@@ -190,15 +190,11 @@ describe("the Next.js connector", () => {
       method: "GET",
       operation: "/api/presets/[id]",
       dbWaits: 2,
-      drive: async () => {
-        await (await fetch(suite.app.url("/api/presets/1"))).text();
-      },
+      drive: async () => void (await (await fetch(suite.app.url("/api/presets/1"))).text()),
       next: suite.app.nextLine,
       sentinel: {
         operation: "/api/sentinel",
-        drive: async () => {
-          await (await fetch(suite.app.url("/api/sentinel"))).text();
-        },
+        drive: async () => void (await (await fetch(suite.app.url("/api/sentinel"))).text()),
       },
     });
   });

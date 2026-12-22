@@ -1,16 +1,9 @@
-import { t as test$1 } from "./invariant-sweep-BYKMVzVv.js";
+import { test as test$1 } from "./invariant-sweep.js";
 import { link, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join, relative } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { setTimeout } from "node:timers/promises";
 // count-ceilings.ts
-/**
-* The count budget's ceiling rule: the ceilings file's shape, its seal, and the
-* one function both the check and the `COUNT_BUDGET=write` run decide by. The
-* build bundles it into `dist/count-budget.js`; it is a module of its own so
-* `tests/count-ceilings.test.ts` can search it with properties rather than
-* browser runs.
-*/
 const COUNTS = [
 	"reactCommits",
 	"mutationRecords",
@@ -473,7 +466,7 @@ async function renamed(from, to) {
 * that at the recheck and moves nothing.
 */
 async function takeOver(path, dead, patienceMs, between, me) {
-	await using _held = await acquire(`${path}.${createHash("sha256").update(dead).digest("hex").slice(0, 16)}${CLAIM}`, patienceMs, between, me);
+	await using held = await acquire(`${path}.${createHash("sha256").update(dead).digest("hex").slice(0, 16)}${CLAIM}`, patienceMs, between, me);
 	await between("recheck", path);
 	if (await textAt(path) !== dead) return;
 	const aside = `${own(path)}.moved`;
@@ -963,7 +956,7 @@ function writing() {
 const WRITING = writing();
 /** What the test's run owes, decided once it has finished: problems to fail it with, if any. */
 async function verdict(measured, running, path, where) {
-	await using _held = WRITING ? await lock(`${path}.lock`, LOCK_PATIENCE_MS) : null;
+	await using held = WRITING ? await lock(`${path}.lock`, LOCK_PATIENCE_MS) : null;
 	const file = await ceilingsAt(path);
 	const stored = entryIn(file, where.key, `${where.ceilings} › ${JSON.stringify(where.key)}`);
 	if (stored?.kind === "hand edited") return [handEdited(where)];

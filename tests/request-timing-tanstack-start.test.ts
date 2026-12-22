@@ -330,16 +330,9 @@ describe("the TanStack Start connector", () => {
       method: "GET",
       operation: "/presets/$id",
       dbWaits: 2,
-      drive: async () => {
-        await (await fetch(url("/presets/1"))).text();
-      },
+      drive: async () => void (await (await fetch(url("/presets/1"))).text()),
       next: on.app.fixture.nextLine,
-      sentinel: {
-        operation: "/",
-        drive: async () => {
-          await (await fetch(url("/"))).text();
-        },
-      },
+      sentinel: { operation: "/", drive: async () => void (await (await fetch(url("/"))).text()) },
     }));
 
   test("passes the conformance kit on a server function", () =>
@@ -347,16 +340,10 @@ describe("the TanStack Start connector", () => {
       method: "GET",
       operation: "src/fns.ts:listPresetsFn",
       dbWaits: 1,
-      drive: async () => {
-        await (await fetch(url(on.app.fixture.urls.list), { headers: SERVER_FN })).text();
-      },
+      drive: async () =>
+        void (await (await fetch(url(on.app.fixture.urls.list), { headers: SERVER_FN })).text()),
       next: on.app.fixture.nextLine,
-      sentinel: {
-        operation: "/",
-        drive: async () => {
-          await (await fetch(url("/"))).text();
-        },
-      },
+      sentinel: { operation: "/", drive: async () => void (await (await fetch(url("/"))).text()) },
     }));
 
   // What the app's `fault` is handed, and no record: the response served as

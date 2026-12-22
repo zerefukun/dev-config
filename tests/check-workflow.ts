@@ -1,7 +1,7 @@
 /**
  * check.yml as its suites read it: the parsed workflow, its jobs and the
- * inputs it declares, and a way to run one of its shell steps in a fixture
- * repository.
+ * inputs it declares, nightly-issue.yml's jobs and inputs beside them, and a
+ * way to run one of check.yml's shell steps in a fixture repository.
  */
 import { type ConfigObject, record } from "../.github/actions/_lib/gate.ts";
 import { materialise, type Tree } from "./tree.ts";
@@ -10,21 +10,27 @@ const CHECK = new URL("../.github/workflows/check.yml", import.meta.url).pathnam
 
 const DOCUMENT = record(Bun.YAML.parse(await Bun.file(CHECK).text()));
 
-export const STATIC = record(record(DOCUMENT["jobs"])["static"]);
+/** Every job, by its id, for the rules that hold of each of them. */
+export const JOBS = record(DOCUMENT["jobs"]);
 
-export const DATABASE_JOB = record(record(DOCUMENT["jobs"])["database"]);
+export const STATIC = record(JOBS["static"]);
 
-/** The suite's legs, under `test-shards` above 1. */
-export const SUITE_JOB = record(record(DOCUMENT["jobs"])["suite"]);
-
-/** The job after the legs, whose name is the suite's check. */
-export const TEST_JOB = record(record(DOCUMENT["jobs"])["test"]);
-
-/** Every job's id, in the order the workflow declares them. */
-export const JOB_NAMES = Object.keys(record(DOCUMENT["jobs"]));
+export const DATABASE_JOB = record(JOBS["database"]);
 
 /** What a caller may pass, as this workflow declares it. */
 export const INPUTS = record(record(record(DOCUMENT["on"])["workflow_call"])["inputs"]);
+
+const NIGHTLY = record(
+  Bun.YAML.parse(
+    await Bun.file(new URL("../.github/workflows/nightly-issue.yml", import.meta.url)).text(),
+  ),
+);
+
+/** nightly-issue.yml's jobs, by their ids, which read `runner` as this workflow's do. */
+export const NIGHTLY_JOBS = record(NIGHTLY["jobs"]);
+
+/** What a caller may pass to nightly-issue.yml. */
+export const NIGHTLY_INPUTS = record(record(record(NIGHTLY["on"])["workflow_call"])["inputs"]);
 
 export function scriptOf(step: unknown): string {
   const run = record(step)["run"];

@@ -251,15 +251,11 @@ describe("the Elysia connector", () => {
       method: "GET",
       operation: "/presets/:id",
       dbWaits: 2,
-      drive: async () => {
-        await (await fetch(app.url("/presets/1"))).text();
-      },
+      drive: async () => void (await (await fetch(app.url("/presets/1"))).text()),
       next: app.nextLine,
       sentinel: {
         operation: "/stream",
-        drive: async () => {
-          await (await fetch(app.url("/stream"))).text();
-        },
+        drive: async () => void (await (await fetch(app.url("/stream"))).text()),
       },
     }));
 

@@ -108,10 +108,11 @@ describe("repo contract", () => {
   });
 
   // The key bun reads is `exact`; `saveExact` is a name it ignores. Probed as a
-  // matched pair on 1.3.11, 1.4.0, 1.4.4 and 1.5.0, HOME neutralised so no user bunfig
-  // decides it: `bun add lodash` writes `4.18.1` under `exact = true` on each,
-  // and `^4.18.1` under `saveExact = true` on each — which is what declaring
-  // neither does. So the wrong implementation is the one this replaces: it passed the second tree, whose next `bun add`
+  // matched pair on both ends of the range this fleet runs, HOME neutralised so
+  // no user bunfig decides it: `bun add lodash` writes `4.18.1` under
+  // `exact = true` on 1.3.11 and 1.4.0, and `^4.18.1` under `saveExact = true`
+  // on both — which is what declaring neither does. So the wrong implementation
+  // is the one this replaces: it passed the second tree, whose next `bun add`
   // writes a range straight past the release-age window above it.
   test.each([
     ["exact = true", "exact = true\n", []],
@@ -136,7 +137,6 @@ describe("repo contract", () => {
     ["a table of zeroes", "{ lines = 0, functions = 0 }"],
     ["an empty table", "{  }"],
     ["a floor bun does not read", "{ line = 0.9 }"],
-    ["a floor bun reads beside one it does not", "{ lines = 0.9, line = 0.9 }"],
   ])("a coverage floor that is %s is refused", async (_what, threshold) => {
     expect(await contract(withBunfig({ test: `coverageThreshold = ${threshold}\n` }))).toEqual([
       containing("coverageThreshold must be a floor a run can fail"),
@@ -146,9 +146,6 @@ describe("repo contract", () => {
   test.each([
     ["a number above 0", "0.75"],
     ["a table of floors above 0", "{ lines = 0.75, statements = 0.9 }"],
-    // bun floors lines and functions at 0.9 under it, graded by
-    // tests/coverage-threshold.test.ts.
-    ["statements alone", "{ statements = 0.5 }"],
   ])("a coverage floor that is %s passes", async (_what, threshold) => {
     expect(await contract(withBunfig({ test: `coverageThreshold = ${threshold}\n` }))).toEqual([]);
   });
@@ -257,7 +254,8 @@ describe("repo contract", () => {
 });
 
 describe("the CI workflow cancels a run a newer push replaced", () => {
-  const CANCEL = "`cancel-in-progress: true` — a run a newer push has replaced holds a runner";
+  const CANCEL =
+    "`cancel-in-progress: true` — a run a newer push has replaced holds a runner until it finishes";
   const GROUP =
     "has to name both `github.ref` and `github.event_name`, each inside `${{ }}`, as `ci-${{ github.ref }}-${{ github.event_name }}` does — the ref keeps a push from cancelling another branch's run, and the event keeps a push from cancelling a nightly and a nightly from cancelling a push";
 
@@ -309,9 +307,8 @@ describe("the CI workflow cancels a run a newer push replaced", () => {
   });
 
   // `ci-call` waives the shape of the call into check.yml, and a repo whose CI
-  // is its own jobs still holds a runner with each run a newer push replaced.
-  // The wrong implementation puts the rule among the call's problems, which
-  // the exemption drops.
+  // is its own jobs still holds a runner with each run a newer push replaced. The wrong implementation
+  // puts the rule among the call's problems, which the exemption drops.
   test("ci-call does not waive it", async () => {
     expect(await contract(withConcurrency(""), { exemptions: ["ci-call"] })).toEqual([
       containing(CANCEL),

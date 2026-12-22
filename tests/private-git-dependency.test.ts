@@ -26,7 +26,6 @@ import { join } from "node:path";
 
 import { type ConfigObject, isList, record } from "../.github/actions/_lib/gate.ts";
 import { knownHosts } from "../.github/actions/install/known-hosts.ts";
-import { standsIn } from "./stand-in.ts";
 
 const CHECK = new URL("../.github/workflows/check.yml", import.meta.url).pathname;
 
@@ -164,8 +163,6 @@ async function installed(secret: Secret, published: Meta = META): Promise<Instal
   await mkdir(bin);
   await writeFile(join(bin, "bun"), BUN_SHIM);
   await chmod(join(bin, "bun"), 0o755);
-  const searched = `${bin}:${process.env["PATH"] ?? ""}`;
-  standsIn("bun", bin, searched);
 
   const server = Bun.serve({
     port: 0,
@@ -189,7 +186,7 @@ async function installed(secret: Secret, published: Meta = META): Promise<Instal
   const { status, output } = await ran(
     ["bash", "-c", SCRIPT],
     {
-      PATH: searched,
+      PATH: `${bin}:${process.env["PATH"] ?? ""}`,
       REAL_BUN: process.execPath,
       RECORD: recordDirectory,
       RUNNER_TEMP: runnerTemp,
@@ -343,8 +340,8 @@ describe("the action, run", () => {
     expect(read.output.split(" ").slice(0, 2).join(" ")).toBe(run.publicKey);
   });
 
-  // A key left in RUNNER_TEMP is a key every later step of the job can read,
-  // the repo's own dependencies' code among them. The wrong implementation removes it on
+  // The runner is a shared, persistent machine, so a key left in RUNNER_TEMP is
+  // a key another repo's job can read. The wrong implementation removes it on
   // the success path alone — which is the same as never, since a job that fails
   // is exactly the job that stops early.
   test("leaves no key behind, whether the install passed or failed", async () => {
@@ -442,7 +439,7 @@ describe("the host keys the action decides against", () => {
   });
 
   // A 403 is what the unauthenticated ceiling on that endpoint looks like — 60
-  // an hour per IP, shared by every job GitHub runs from that address. It must say which
+  // an hour per IP, which every runner on one host shares. It must say which
   // call failed rather than leave an empty known_hosts behind it.
   test("a refused answer fails where it is read, naming the status", async () => {
     using server = Bun.serve({

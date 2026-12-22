@@ -132,7 +132,7 @@ export function checkConcurrency(workflow: ConfigFile): Problem[] {
     problems.push({
       file: CI_WORKFLOW,
       message:
-        "the top-level `concurrency` block has to set `cancel-in-progress: true` — a run a newer push has replaced holds a runner, and the minutes a private repository pays for, until it finishes unless it is cancelled, grading a commit the branch no longer ends on",
+        "the top-level `concurrency` block has to set `cancel-in-progress: true` — a run a newer push has replaced holds a runner until it finishes unless it is cancelled, grading a commit the branch no longer ends on",
     });
   }
   const named = typeof group === "string" ? expressionsIn(group) : "";

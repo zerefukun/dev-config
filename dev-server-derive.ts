@@ -117,9 +117,9 @@ export const SET_BY_TOOL = ["PORT", "DEV_PORT", "HOST", "SITE_URL", "DATABASE_UR
 
 /**
  * The caller's variables the child is handed, each only where the caller has it.
- * `TMPDIR` because a machine that points it somewhere deliberate means every
- * process to see it; `RUNNER_TRACKING_ID` because GitHub's runner finds a
- * job's leftover processes by it.
+ * `TMPDIR` because the CI runners set it so that fixed shared temp directories
+ * are not owned by another user; `RUNNER_TRACKING_ID` because GitHub's runner
+ * finds a job's leftover processes by it.
  */
 export const PASSED_THROUGH = ["PATH", "HOME", "TMPDIR", "RUNNER_TRACKING_ID"] as const;
 
