@@ -182,6 +182,7 @@ export function timedEntry(
         status,
         streamed: () => how.streamed({ finished: false, chunks: body.chunks() }),
       };
+      // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- `headers` is built by `new Headers` above; without the DOM lib, bun-types types this init by undici's `Headers` class, which the global one is not
       return new Response(body.stream, { status, statusText, headers });
     },
     (error: unknown) => {

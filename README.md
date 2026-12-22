@@ -306,6 +306,25 @@ each entry, which is where the repo contract requires it — see
 [the repo contract](docs/gates/repo-contract.md). No count is given here on
 purpose: a number in prose is one nobody updates, and the list is the answer.
 
+### Moving a repo's oxlint to 1.95.0 or later
+
+A repo meets these when it moves its own `oxlint` pin, whichever release of this
+package it extends, because the base names no new rule:
+
+- `typescript/no-unsafe-class-instance-assignment`, new in 1.95.0 and on through
+  `suspicious`. It is wrong in one known case: a `Headers` built by `new Headers`
+  and passed in the init of a `Response`, in a program that loads bun-types and no
+  DOM lib, where the init is typed by undici's `Headers` class. Answer it with an
+  `oxlint-disable-next-line` that says so.
+- Every other compiler judgement on a component that disables a `react-hooks/*`
+  rule, where an older oxlint reported `react/rule-suppression` and nothing else.
+- `react/exhaustive-deps` on a `useState` setter reached through a member
+  (`setCount.call(…)`) or an `as` cast, from 1.95.0; `unicorn/prefer-node-protocol`
+  on `process.getBuiltinModule("fs")` and `import("path")` types, from 1.96.0; the
+  compiler's judgements in a file whose only component is wrapped in `forwardRef`,
+  from 1.97.0; and `no-unused-private-class-members` on TypeScript's `private`
+  members, constructor parameters included, from 1.98.0.
+
 ### The escape hatches, and their price
 
 Every way of telling the compiler or the linter to look away is denied, because
@@ -410,29 +429,24 @@ name the port drops is refused at config-parse time rather than ignored:
 | `capitalized-calls`              | a capitalized function called directly instead of rendered       |
 | `incompatible-library`           | an API returning functions that cannot be memoized safely        |
 | `unsupported-syntax`             | `eval` and `with`, which nothing can analyse statically          |
-| `rule-suppression`               | a comment silencing a `react-hooks/*` rule — see below           |
+| `rule-suppression`               | nothing from oxlint 1.95.0 on; see below                         |
 | `syntax`                         | code the compiler could not read at all                          |
 | `invariant`                      | an upstream assertion — see below; not a judgement about you     |
 | `todo`                           | a component the compiler skipped — see the bail-outs below       |
 
 Four of those need a word beyond the row.
 
-**`react/rule-suppression`, and the suppression nothing catches.** The compiler
-skips any function holding a suppression of one of its rules — the violation it
-was told to ignore might be the one that makes compiling unsafe — so a disable
-comment costs that component every memo, not just the diagnostic. This rule
-reports it. What it reads is the **rule name**, not the directive keyword:
-`eslint-disable` and `oxlint-disable` both draw it when they name a
-`react-hooks/*` rule, and **neither draws it for the `react/*` names this base
-actually states**.
-
-So the house form of an escape hatch — `oxlint-disable react/purity -- reason`,
-which is how every other rule here is answered — is the one spelling that
-silently un-optimizes a component. Nothing in the gate says so. If you must
-suppress a compiler judgement, know that the component stops being compiled, and
-prefer fixing the code; dev-config#91 tracks the rule ever catching the form this
-base makes natural. Both halves are driven in `tests/lint-policy-react.test.ts`,
-the silence included.
+**`react/rule-suppression`, which reports nothing.** From oxlint 1.95.0 on, a
+comment disabling a `react-hooks/*` rule no longer makes the linter skip the
+component that holds it, as long as the compiler's own hooks and memo-dependency
+validations are on, and they are on by default. So such a comment hides the rule
+it names and none of the component's other judgements: one naming
+`react-hooks/exhaustive-deps` leaves `purity` reporting a `Math.random()` below
+it. The house form, `oxlint-disable react/purity -- reason`, silences the one
+rule it names. The base keeps `rule-suppression` at `error` because it states
+every judgement the port has, and the rule reports again if a later oxlint lets
+either validation be turned off. Both comments are driven in
+`tests/lint-policy-react.test.ts`.
 
 `react/hooks` reports the same conditional call, at the same line and column, as
 `react/rules-of-hooks`, and `react/exhaustive-effect-dependencies` reports the
@@ -487,11 +501,11 @@ React, all 22 bail-outs are two shapes: a `try`/`finally` in a component, and an
 out too and occur nowhere in the fleet.
 
 Every row above is driven against a fixture in `tests/lint-policy-react.test.ts`,
-`incompatible-library` and `syntax` excepted. None of the shapes tried here
-provoked those two, so each carries the row a reader who hits it needs and no
-case claiming a check nothing drives. The suite holds the two halves the table
-cannot: that the rules it drives plus those two are exactly the judgements the
-base enables, and that each driven one still reports — a rule
+`incompatible-library`, `syntax` and `rule-suppression` excepted. None of the
+shapes tried here provoked those three, so each carries the row a reader who hits
+it needs and no case claiming a check nothing drives. The suite holds the two
+halves the table cannot: that the rules it drives plus those three are exactly
+the judgements the base enables, and that each driven one still reports — a rule
 that stays a name and goes quiet fails there rather than passing as a config
 switched on and answering for nothing.
 
@@ -1393,6 +1407,13 @@ with `tailwindcss` in any manifest whose `.oxlintrc.json` does not extend it.
 
 100 is also oxfmt's default; writing it down pins the width against a default
 that could move.
+
+### Moving a repo's oxfmt to 0.83.0 or later
+
+0.83.0 formats every `.astro` file, where an older oxfmt skips them unless the
+config sets `astro`, so a repo that has them reformats them once, in the commit
+that moves the pin. From 0.81.0 a `README` with no extension is no longer
+formatted, and `README.md` still is.
 
 ## knip
 

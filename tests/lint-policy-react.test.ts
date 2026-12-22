@@ -221,15 +221,8 @@ export function Sum(props: { readonly n: number }) {
 `,
   },
   "rule-suppression": {
-    draws: ["rule-suppression"],
-    // The `react-hooks/` name is what this rule reads, and the case below is
-    // where that is the whole point rather than an incidental spelling.
-    source: `/* eslint-disable react-hooks/exhaustive-deps */
-export function Panel(props: { readonly n: number }) {
-  const roll = Math.random();
-  return <p data-n={props.n}>{roll}</p>;
-}
-`,
+    undriven:
+      "reports nothing while the compiler's own hooks and memo-dependency validations are on, which oxlint 1.95.0 and later run it with by default",
   },
   todo: {
     draws: ["todo"],
@@ -353,6 +346,17 @@ const PROBE = `export function Panel(props: { readonly cfg: { a: number }; reado
 `;
 
 /**
+ * An impure component holding a suppression that names a different rule, as
+ * upstream's plugin calls it.
+ */
+const UPSTREAM_SUPPRESSION = `/* eslint-disable react-hooks/exhaustive-deps */
+export function Panel(props: { readonly n: number }) {
+  const roll = Math.random();
+  return <p data-n={props.n}>{roll}</p>;
+}
+`;
+
+/**
  * The house form of a suppression: an `oxlint-disable` naming one of the rules
  * the base actually states. Its own fixture because what it proves is a
  * silence, and a silence has to be asked for somewhere.
@@ -378,6 +382,7 @@ const TREE = {
   "src/probe.tsx": PROBE,
   "src/hooks/non-component.ts": NON_COMPONENT,
   "src/hooks/non-component-effect.ts": NON_COMPONENT_EFFECT,
+  "src/hooks/upstream-suppression.tsx": UPSTREAM_SUPPRESSION,
   "src/hooks/house-suppression.tsx": HOUSE_SUPPRESSION,
 } satisfies Record<string, string>;
 
@@ -497,7 +502,7 @@ describe("a component a suite renders", () => {
     expect(judgedIn(suitePathOf(rule))).toEqual([]);
   });
 
-  // The two no fixture provokes are held by the config instead: the suite
+  // The three no fixture provokes are held by the config instead: the suite
   // scope switches off every rule this table marks as the compiler's.
   test("is out of reach of every judgement, the undriven ones included", async () => {
     const suite = overrideSetting(await shippedBase(), "typescript/consistent-type-assertions");
@@ -507,20 +512,14 @@ describe("a component a suite renders", () => {
 });
 
 describe("a suppression of a React rule", () => {
-  // The compiler skips a function holding one, so the suppression costs the
-  // whole component its optimization — which is why upstream made this a rule
-  // rather than leaving it to review.
-  //
-  // What the rule reads is the NAME, not the directive keyword: `eslint-disable`
-  // and `oxlint-disable` both fire on a `react-hooks/*` name, and neither fires
-  // on the `react/*` names this base actually states. So the house form of a
-  // suppression — `oxlint-disable react/purity -- reason`, the escape hatch
-  // every other rule here is answered with — is the one spelling that
-  // un-optimizes a component and draws nothing at all.
-  test("is caught when it names the rule upstream calls it", () => {
-    expect(judgedIn(pathOf("rule-suppression"))).toEqual(["error rule-suppression"]);
+  // The whole list, so the case fails if the comment hides `purity` again and
+  // if `rule-suppression` starts reporting beside it.
+  test("hides none of the component's other judgements when it names upstream's rule", () => {
+    expect(judgedIn("src/hooks/upstream-suppression.tsx")).toEqual(["error purity"]);
   });
 
+  // The house form, `oxlint-disable react/purity -- reason`, silences the rule
+  // it names, and no other rule reports the comment.
   test("and is not caught when it names the rule this base states", () => {
     const path = "src/hooks/house-suppression.tsx";
     expect(judgedIn(path)).toEqual([]);

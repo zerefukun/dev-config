@@ -186,7 +186,7 @@
     // comment.
     //
     // Which judgement means what, how to answer the two the fleet actually
-    // hits, and the one suppression nothing here catches: README, "What the
+    // hits, and why `react/rule-suppression` reports nothing: README, "What the
     // React Compiler declines to optimize".
     "react/capitalized-calls": "error",
     "react/error-boundaries": "error",
