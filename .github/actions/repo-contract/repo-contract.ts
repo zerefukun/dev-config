@@ -327,7 +327,7 @@ async function checkBunfig(root: string): Promise<Problem[]> {
     problems.push({
       file: "bunfig.toml",
       message:
-        "[install] exact must be true — `saveExact` is not the key bun reads (probed, bun 1.3.11 to 1.4.4: under it `bun add` writes a caret range), and a floating spec is what the release-age window above exists to keep out of the lockfile",
+        "[install] exact must be true — `saveExact` is not the key bun reads (probed, bun 1.3.11 to 1.5.0: under it `bun add` writes a caret range), and a floating spec is what the release-age window above exists to keep out of the lockfile",
     });
   }
   if (test["coverage"] !== undefined) {

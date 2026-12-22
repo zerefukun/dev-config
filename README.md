@@ -212,6 +212,19 @@ binding is two diagnostics with two different suppression syntaxes.
 `skipLibCheck` is on: the dependency trees here are large and third-party `.d.ts`
 noise is not this project's bug to fix.
 
+### Upgrading from a release before 0.86.0
+
+0.86.0 moved the floor to Bun 1.5.0 and deleted the `bun-test` declaration, so a
+repo moving its pin across it changes three lines:
+
+- `packageManager` names `bun@1.5.0` or later, which the repo contract refuses
+  otherwise.
+- `@types/bun` moves to the same version. Its bun-types type `.resolves` and
+  `.rejects` chains as awaitable; a repo that leaves it behind sees
+  `typescript/await-thenable` on every awaited `.resolves` and `.rejects`.
+- `@zerefukun/dev-config/bun-test` comes out of `types` in `tsconfig.json`,
+  since the package no longer ships it.
+
 ## oxlint
 
 `.oxlintrc.json` cannot resolve package names — its `extends` entries are paths

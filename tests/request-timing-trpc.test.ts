@@ -325,12 +325,15 @@ describe("the tRPC connector", () => {
       method: "GET",
       operation: "presets.byId",
       dbWaits: 2,
-      drive: async () =>
-        void (await (await fetch(suite.app.url(single("presets.byId", { id: 1 })))).text()),
+      drive: async () => {
+        await (await fetch(suite.app.url(single("presets.byId", { id: 1 })))).text();
+      },
       next: suite.app.nextLine,
       sentinel: {
         operation: "/api/sentinel",
-        drive: async () => void (await (await fetch(suite.app.url("/api/sentinel"))).text()),
+        drive: async () => {
+          await (await fetch(suite.app.url("/api/sentinel"))).text();
+        },
       },
     });
   });

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
+import manifest from "../package.json";
 import { containing } from "./matchers.ts";
 import { contract, manifestWith } from "./repo-contract-fixture.ts";
 import type { Tree } from "./tree.ts";
@@ -31,6 +32,16 @@ describe("the Bun packageManager names", () => {
   test("is refused below 1.5.0, the Bun dev-config is graded on", async () => {
     expect(await contract(naming("bun@1.4.4"))).toEqual([
       containing("packageManager names bun@1.4.4 — name bun@1.5.0 or later"),
+    ]);
+  });
+
+  // The floor is a constant of its own, so a move of this repo's Bun that leaves
+  // it behind passes every row above while the contract holds calling repos to
+  // a Bun this repo no longer runs.
+  test("is this repo's own Bun: its packageManager passes, and a refusal names it", async () => {
+    expect(await contract(naming(manifest.packageManager))).toEqual([]);
+    expect(await contract(naming("bun@1.0.0"))).toEqual([
+      containing(`name ${manifest.packageManager} or later`),
     ]);
   });
 
